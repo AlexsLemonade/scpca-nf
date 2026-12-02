@@ -78,7 +78,7 @@ stopifnot(
 )
 
 # set up files and paths -----------------
-set.seed(opts$seed)
+set.seed(opts$random_seed)
 
 # read SCE file and check for column
 sce <- readRDS(opts$input_sce_file)
