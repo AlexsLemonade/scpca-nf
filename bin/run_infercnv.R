@@ -112,7 +112,7 @@ gc()
 
 # run infercnv in a tryCatch in case of errors
 # this will automatically create the heatmap file in the output directory
-infer_cnv_success <- tryCatch(
+infercnv_success <- tryCatch(
   {
     # create the inferCNV object and pipe into run
     # so errors from either step are caught
@@ -131,11 +131,12 @@ infer_cnv_success <- tryCatch(
         HMM = TRUE, # use the i6 HMM
         HMM_type = "i6",
         save_rds = FALSE, # don't save intermediate RDS files
+        no_prelim_plot = TRUE,
         num_threads = opts$threads
       )
 
     # success, return TRUE (don't save the object in memory since we don't use it)
-    return(TRUE)
+    TRUE
   },
   error = function(e) {
     message("inferCNV failed; creating empty result files")
@@ -148,13 +149,13 @@ infer_cnv_success <- tryCatch(
     )
 
     # return FALSE to indicate failure
-    return(FALSE)
+    FALSE
   }
 )
 gc()
 
 # save relevant results to RDS if inferCNV ran successfully -------------------
-if (infer_cnv_success) {
+if (infercnv_success) {
   # confirm final infercnv object exists
   stopifnot(
     "inferCNV did not write expected output" = file.exists(scratch_infercnv_rds)
