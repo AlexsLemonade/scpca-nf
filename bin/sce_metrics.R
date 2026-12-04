@@ -92,7 +92,8 @@ metrics <- list(
   workflow_version = metadata$workflow_version,
   date_processed = metadata$date_processed,
   salmon_version = metadata$salmon_version,
-  alevinfry_version = metadata$alevinfry_version,
+  alevinfry_version = metadata$alevin_fry_version,
+  cellranger_version = metadata$cellranger_version,
   min_gene_cutoff = metadata$min_gene_cutoff,
   prob_compromised_cutoff = metadata$prob_compromised_cutoff
 )
