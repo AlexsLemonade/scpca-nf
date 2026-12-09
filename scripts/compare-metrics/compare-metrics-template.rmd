@@ -30,7 +30,11 @@ use_cache <- params$use_cache && file.exists("metrics.rds")
 
 # define all cell type methods considered for use throughout
 all_celltype_methods <- c("singler", "cellassign", "scimilarity", "consensus")
-automated_celltype_refs <- c("singler_reference", "cellassign_reference", "scimilarity_model")
+automated_celltype_refs <- c(
+  "singler_reference",
+  "cellassign_reference",
+  "scimilarity_model"
+)
 
 set.seed(1234)
 ```
@@ -44,7 +48,7 @@ parse_s3_path <- function(path) {
   parsed <- httr2::url_parse(path)
   list(
     bucket = parsed$hostname,
-    key    = sub("^/", "", parsed$path) # strip leading slash
+    key = sub("^/", "", parsed$path) # strip leading slash
   )
 }
 
@@ -226,7 +230,10 @@ max_ari <- function(a_sizes, b_sizes) {
     b_sizes <- pairing[[2]]
   }
   # calculate ARI
-  max_ari <- mclust::adjustedRandIndex(make_clusters(a_sizes), make_clusters(b_sizes))
+  max_ari <- mclust::adjustedRandIndex(
+    make_clusters(a_sizes),
+    make_clusters(b_sizes)
+  )
   return(max_ari)
 }
 
@@ -242,8 +249,15 @@ celltype_changes <- function(ref_celltypes, comp_celltypes) {
   #   - types_added: The cell types that were added, if any
   #   - types_removed: The cell types that were removed, if any
 
-  if (is.null(ref_celltypes) || is.null(comp_celltypes)) {
-    return(NA)
+  # return NA if either set is missing or empty (length 0 covers both NULL and empty lists)
+  # use a named list so the result unnests into the same columns as other libraries
+  if (length(ref_celltypes) == 0 || length(comp_celltypes) == 0) {
+    return(list(
+      types_n_changes = NA_real_,
+      types_scaled_dist = NA_real_,
+      types_added = NA_character_,
+      types_removed = NA_character_
+    ))
   }
 
   n_ref <- sum(unlist(ref_celltypes))
@@ -256,8 +270,12 @@ celltype_changes <- function(ref_celltypes, comp_celltypes) {
   type_matrix[is.na(type_matrix)] <- 0
 
   # get the added and removed cell types
-  types_added <- names(which(type_matrix["ref", ] == 0 & type_matrix["comp", ] > 0))
-  types_removed <- names(which(type_matrix["comp", ] == 0 & type_matrix["ref", ] > 0))
+  types_added <- names(which(
+    type_matrix["ref", ] == 0 & type_matrix["comp", ] > 0
+  ))
+  types_removed <- names(which(
+    type_matrix["comp", ] == 0 & type_matrix["ref", ] > 0
+  ))
 
   # get the total number of cells that have changed type (less added or removed cells)
   types_n_changes <- dist(type_matrix, method = "manhattan")[1]
@@ -282,14 +300,27 @@ celltype_changes <- function(ref_celltypes, comp_celltypes) {
 if (tolower(params$project_id[1]) == "all") {
   metrics_regex <- "SCPCL[0-9]{6}_metrics.json$"
 } else {
-  metrics_regex <- paste0("(", params$project_id, ".+SCPCL[0-9]{6}_metrics.json$)", collapse = "|")
+  metrics_regex <- paste0(
+    "(",
+    params$project_id,
+    ".+SCPCL[0-9]{6}_metrics.json$)",
+    collapse = "|"
+  )
 }
 
 # setup s3 connection
 s3_client <- paws::s3()
 
-ref_metrics_files <- list_s3_metrics(params$reference_s3, metrics_regex, s3_client)
-comp_metrics_paths <- list_s3_metrics(params$comparison_s3, metrics_regex, s3_client)
+ref_metrics_files <- list_s3_metrics(
+  params$reference_s3,
+  metrics_regex,
+  s3_client
+)
+comp_metrics_paths <- list_s3_metrics(
+  params$comparison_s3,
+  metrics_regex,
+  s3_client
+)
 ```
 
 
@@ -348,13 +379,15 @@ if (nrow(lib_changes) == 0) {
   n_removed <- sum(lib_changes$added_removed == "Removed")
   n_projects <- dplyr::n_distinct(lib_changes$project_id)
 
-  glue::glue("
+  glue::glue(
+    "
     Below is a table of added or removed samples and libraries.<br>
     There {ifelse(n_added == 1, 'is', 'are')} **{n_added}** added {ifelse(n_added == 1, 'library', 'libraries')} and
     **{n_removed}** removed {ifelse(n_removed == 1, 'library', 'libraries')}.<br>
     These come from **{n_projects}** {ifelse(n_projects == 1, 'project', 'projects')}.
 
-  ") |>
+  "
+  ) |>
     knitr::asis_output()
 }
 ```
@@ -407,11 +440,13 @@ if (!has_processing_changes) {
   n_projects <- dplyr::n_distinct(processing_changes$project_id)
   n_libraries <- dplyr::n_distinct(processing_changes$library_id)
 
-  glue::glue("
+  glue::glue(
+    "
     The tables below show the processing changes between the reference and comparison workflow runs.<br>
     There {ifelse(n_libraries == 1, 'is', 'are a total of')} **{n_libraries}** {ifelse(n_libraries == 1, 'library', 'libraries')} with processing changes
     from **{n_projects}** {ifelse(n_projects == 1, 'project', 'projects')}.
-  ") |>
+  "
+  ) |>
     knitr::asis_output()
 }
 ```
@@ -433,7 +468,12 @@ processing_summary <- processing_changes |>
 report_table(
   processing_summary,
   summary = TRUE,
-  colnames = c("Processing field", "Reference value", "Comparison value", "Number of libraries changed")
+  colnames = c(
+    "Processing field",
+    "Reference value",
+    "Comparison value",
+    "Number of libraries changed"
+  )
 )
 ```
 
@@ -445,7 +485,14 @@ knitr::asis_output("\n\n### Detail\n\n")
 ```{r, eval=has_processing_changes}
 report_table(
   processing_changes,
-  colnames = c("Project", "Sample", "Library", "Field", "Reference value", "Comparison value")
+  colnames = c(
+    "Project",
+    "Sample",
+    "Library",
+    "Field",
+    "Reference value",
+    "Comparison value"
+  )
 )
 ```
 
@@ -499,11 +546,13 @@ if (!has_cell_changes) {
   n_projects <- dplyr::n_distinct(changed_cell_counts$project_id)
   n_libraries <- dplyr::n_distinct(changed_cell_counts$library_id)
 
-  glue::glue("
+  glue::glue(
+    "
     The tables below show changes in cell counts between the reference and comparison workflow runs at various stages of processing.<br>
     There {ifelse(n_libraries == 1, 'is', 'are a total of')} **{n_libraries}** {ifelse(n_libraries == 1, 'library', 'libraries')} with cell count changes
     from **{n_projects}** {ifelse(n_projects == 1, 'project', 'projects')}.
-  ") |>
+  "
+  ) |>
     knitr::asis_output()
 }
 ```
@@ -515,12 +564,14 @@ unfiltered_cell_changes <- changed_cell_counts |>
   nrow()
 
 if (unfiltered_cell_changes > 0) {
-  glue::glue("
+  glue::glue(
+    "
     <div class=\"alert alert-danger\">
     **Warning**: Unfiltered cell counts have changed between the reference and comparison runs.
     **{unfiltered_cell_changes}** {ifelse(unfiltered_cell_changes == 1, 'library is', 'libraries are')} affected.
     </div>
-  ") |>
+  "
+  ) |>
     knitr::asis_output()
 }
 ```
@@ -556,7 +607,13 @@ cell_summary <- changed_cell_counts |>
 report_table(
   cell_summary,
   summary = TRUE,
-  colnames = c("Metric", "Libraries", "Number of libraries changed", "% of libraries changed", "Mean % change")
+  colnames = c(
+    "Metric",
+    "Libraries",
+    "Number of libraries changed",
+    "% of libraries changed",
+    "Mean % change"
+  )
 ) |>
   DT::formatPercentage(c("library_change_frac", "mean_change_frac"), 2)
 ```
@@ -599,7 +656,16 @@ cell_detail <- changed_cell_counts |>
 
 report_table(
   cell_detail,
-  colnames = c("Project", "Sample", "Library", "Metric", "Reference", "Comparison", "Change", "% change")
+  colnames = c(
+    "Project",
+    "Sample",
+    "Library",
+    "Metric",
+    "Reference",
+    "Comparison",
+    "Change",
+    "% change"
+  )
 ) |>
   DT::formatPercentage("change_frac", 2)
 ```
@@ -634,11 +700,13 @@ read_changes <- metrics_df |>
     library_id,
     starts_with(read_fields)
   ) |>
-  tidyr::unnest_wider( # create columns for separated altexps
+  tidyr::unnest_wider(
+    # create columns for separated altexps
     contains("altexp"),
     names_sep = "_"
   ) |>
-  dplyr::rename_with( # rename altexp columns to keep ref/comp at end
+  dplyr::rename_with(
+    # rename altexp columns to keep ref/comp at end
     \(name) stringr::str_replace(name, "\\.(ref|comp)(_.+)$", "\\2.\\1"),
     contains("altexp")
   ) |>
@@ -663,7 +731,12 @@ changed_read_counts <- read_changes |>
     # remove rows that have corresponding cell count changes
     # adt_scpca_filter_count does not filter cells, so we don't want to include those
     changed_cell_counts,
-    by = c("project_id", "sample_id", "library_id", "cell_count_field" = "field")
+    by = c(
+      "project_id",
+      "sample_id",
+      "library_id",
+      "cell_count_field" = "field"
+    )
   )
 
 has_read_changes <- nrow(changed_read_counts) > 0
@@ -682,12 +755,14 @@ if (!has_read_changes && !has_cell_changes) {
 } else {
   n_projects <- dplyr::n_distinct(changed_read_counts$project_id)
   n_libraries <- dplyr::n_distinct(changed_read_counts$library_id)
-  glue::glue("
+  glue::glue(
+    "
     The tables below show changes in read counts between the reference and comparison workflow runs at various stages of processing.
     These include only changes that are not expected based on changes in cell counts.<br>
     There {ifelse(n_libraries == 1, 'is', 'are a total of')} **{n_libraries}** {ifelse(n_libraries == 1, 'library', 'libraries')}
     with read count changes from **{n_projects}** {ifelse(n_projects == 1, 'project', 'projects')}.
-  ") |>
+  "
+  ) |>
     knitr::asis_output()
 }
 ```
@@ -700,12 +775,14 @@ unfiltered_read_changes <- changed_read_counts |>
   nrow()
 
 if (unfiltered_read_changes > 0) {
-  glue::glue("
+  glue::glue(
+    "
     <div class=\"alert alert-danger\">
     **Warning**: Total reads for unfiltered cells have changed between the reference and comparison runs.
     **{unfiltered_read_changes}** {ifelse(unfiltered_read_changes == 1, 'library is', 'libraries are')} affected.
     </div>
-  ") |>
+  "
+  ) |>
     knitr::asis_output()
 }
 ```
@@ -741,7 +818,13 @@ read_summary <- changed_read_counts |>
 report_table(
   read_summary,
   summary = TRUE,
-  colnames = c("Metric", "Libraries", "Number of libraries changed", "% of libraries changed", "Mean % change")
+  colnames = c(
+    "Metric",
+    "Libraries",
+    "Number of libraries changed",
+    "% of libraries changed",
+    "Mean % change"
+  )
 ) |>
   DT::formatPercentage(c("library_change_frac", "mean_change_frac"), 2)
 ```
@@ -783,7 +866,16 @@ read_detail <- changed_read_counts |>
   )
 report_table(
   read_detail,
-  colnames = c("Project", "Sample", "Library", "Metric", "Reference", "Comparison", "Change", "% change")
+  colnames = c(
+    "Project",
+    "Sample",
+    "Library",
+    "Metric",
+    "Reference",
+    "Comparison",
+    "Change",
+    "% change"
+  )
 ) |>
   DT::formatPercentage("change_frac", 2)
 ```
@@ -838,7 +930,15 @@ if (!has_doublet_changes) {
 report_table(
   changed_doublet_counts,
   summary = TRUE,
-  colnames = c("Project", "Sample", "Library", "Reference doublet count", "Comparison doublet count", "Change", "% change")
+  colnames = c(
+    "Project",
+    "Sample",
+    "Library",
+    "Reference doublet count",
+    "Comparison doublet count",
+    "Change",
+    "% change"
+  )
 ) |>
   DT::formatPercentage("change_frac", 2)
 ```
@@ -864,10 +964,13 @@ hvg_stats <- metrics_df |>
     hvg_removed = purrr::map2(hv_genes.ref, hv_genes.comp, setdiff),
     hvg_added = purrr::map2(hv_genes.comp, hv_genes.ref, setdiff),
     hvg_n_changed = purrr::map_int(hvg_added, length), # since the number of genes is constant, we can just use one value
-    hvg_change_frac = purrr::map2_dbl(hvg_added, hv_genes.ref, \(added, ref) length(added) / length(ref)),
+    hvg_change_frac = purrr::map2_dbl(hvg_added, hv_genes.ref, \(added, ref) {
+      length(added) / length(ref)
+    }),
     hvg_jaccard = purrr::map2_dbl(
-      hv_genes.ref, hv_genes.comp,
-      \(x, y){
+      hv_genes.ref,
+      hv_genes.comp,
+      \(x, y) {
         length(intersect(x, y)) / length(union(x, y))
       }
     ),
@@ -942,7 +1045,8 @@ rankcor_plot <- ggplot(hvg_changes, aes(x = hvg_rank_cor)) +
   theme_bw()
 
 # plot with patchwork
-jaccard_plot + rankcor_plot +
+jaccard_plot +
+  rankcor_plot +
   patchwork::plot_annotation(
     title = "Histograms of metrics for changes in highly variable genes",
     subtitle = "Only libraries with changes in HVG content or ordering are shown."
@@ -994,19 +1098,33 @@ report_table(
 # compare clusters
 cluster_stats <- metrics_df |>
   dplyr::mutate(
-    cluster_setequal = purrr::map2_lgl(cluster_sizes.ref, cluster_sizes.comp, setequal),
+    cluster_setequal = purrr::map2_lgl(
+      cluster_sizes.ref,
+      cluster_sizes.comp,
+      setequal
+    ),
     # change in the number of clusters
     cluster_number_change = purrr::map2_int(
-      cluster_sizes.ref, cluster_sizes.comp,
+      cluster_sizes.ref,
+      cluster_sizes.comp,
       \(x, y) {
         length(y) - length(x)
       }
     ),
-    cluster_number_change_frac = cluster_number_change / purrr::map_int(cluster_sizes.ref, length),
-    paired_clusters = purrr::map2(cluster_sizes.ref, cluster_sizes.comp, pair_sizes),
+    cluster_number_change_frac = cluster_number_change /
+      purrr::map_int(cluster_sizes.ref, length),
+    paired_clusters = purrr::map2(
+      cluster_sizes.ref,
+      cluster_sizes.comp,
+      pair_sizes
+    ),
     cluster_sizes.ref = purrr::map(paired_clusters, \(x) x[[1]]),
     cluster_sizes.comp = purrr::map(paired_clusters, \(x) x[[2]]),
-    cluster_max_ari = purrr::map2_dbl(cluster_sizes.ref, cluster_sizes.comp, max_ari)
+    cluster_max_ari = purrr::map2_dbl(
+      cluster_sizes.ref,
+      cluster_sizes.comp,
+      max_ari
+    )
   ) |>
   dplyr::select(
     project_id,
@@ -1027,9 +1145,15 @@ cluster_summary <- cluster_stats |>
   dplyr::summarise(
     n = dplyr::n(),
     n_changed = n - sum(cluster_setequal),
-    mean_cluster_number_change = mean(abs(cluster_number_change[which(!cluster_setequal)])),
-    mean_cluster_number_change_frac = mean(abs(cluster_number_change_frac[which(!cluster_setequal)])),
-    mean_max_ari = mean(cluster_max_ari[which(!cluster_setequal & cluster_number_change == 0)])
+    mean_cluster_number_change = mean(abs(cluster_number_change[which(
+      !cluster_setequal
+    )])),
+    mean_cluster_number_change_frac = mean(abs(cluster_number_change_frac[which(
+      !cluster_setequal
+    )])),
+    mean_max_ari = mean(cluster_max_ari[which(
+      !cluster_setequal & cluster_number_change == 0
+    )])
   )
 
 if (!has_cluster_changes) {
@@ -1058,7 +1182,10 @@ knitr::asis_output("\n\n#### Summary\n\n")
 
 ```{r, eval=has_cluster_changes}
 # plot cluster metrics
-cluster_number_plot <- ggplot(cluster_changes, aes(x = cluster_number_change_frac)) +
+cluster_number_plot <- ggplot(
+  cluster_changes,
+  aes(x = cluster_number_change_frac)
+) +
   geom_histogram(bins = 20) +
   labs(
     x = "Proportional change in the number of clusters",
@@ -1077,7 +1204,8 @@ max_ari_plot <- ggplot(cluster_changes_ari, aes(x = cluster_max_ari)) +
   theme_bw()
 
 # plot with patchwork
-cluster_number_plot + max_ari_plot +
+cluster_number_plot +
+  max_ari_plot +
   patchwork::plot_annotation(
     title = "Histograms of metrics for changes in clustering",
     subtitle = "Only libraries with changes are shown, and maxARI is only calculated for libraries when the number of cells is unchanged."
@@ -1098,10 +1226,17 @@ knitr::asis_output(
 cluster_plot_df <- cluster_changes |>
   dplyr::arrange(cluster_max_ari) |>
   head(6) |>
-  dplyr::mutate( # keep the order
+  dplyr::mutate(
+    # keep the order
     library_id = factor(library_id, levels = library_id)
   ) |>
-  dplyr::select(project_id, sample_id, library_id, cluster_sizes.ref, cluster_sizes.comp) |>
+  dplyr::select(
+    project_id,
+    sample_id,
+    library_id,
+    cluster_sizes.ref,
+    cluster_sizes.comp
+  ) |>
   tidyr::pivot_longer(
     cols = starts_with("cluster_sizes"),
     names_to = "set",
@@ -1115,7 +1250,11 @@ cluster_plot_df <- cluster_changes |>
   ) |>
   dplyr::mutate(
     cluster = as.factor(cluster), # factors for plotting
-    set = factor(set, levels = c("ref", "comp"), labels = c("reference", "comparison")) # set order and labels
+    set = factor(
+      set,
+      levels = c("ref", "comp"),
+      labels = c("reference", "comparison")
+    ) # set order and labels
   )
 
 # rotating color palette
@@ -1158,7 +1297,14 @@ cluster_changes |>
     cluster_max_ari = sprintf("%.3f", cluster_max_ari),
   ) |>
   report_table(
-    colnames = c("Project", "Sample", "Library", "Change in number of clusters", "% change", "Max ARI")
+    colnames = c(
+      "Project",
+      "Sample",
+      "Library",
+      "Change in number of clusters",
+      "% change",
+      "Max ARI"
+    )
   ) |>
   DT::formatPercentage(c("cluster_number_change_frac"), 2)
 ```
@@ -1170,7 +1316,11 @@ cluster_changes |>
 # use this to make sure cell types are actually present
 all_celltypes <- metrics_df |>
   dplyr::select(contains("celltypes")) |>
-  tidyr::pivot_longer(everything(), names_to = "celltype_method", values_to = "celltype_list") |>
+  tidyr::pivot_longer(
+    everything(),
+    names_to = "celltype_method",
+    values_to = "celltype_list"
+  ) |>
   dplyr::pull(celltype_list) |>
   unlist() |>
   na.omit()
@@ -1222,10 +1372,12 @@ types_stats <- metrics_df |>
   dplyr::mutate(
     dplyr::across(
       dplyr::ends_with(c("types_added", "types_removed")),
-      \(x) purrr::map_chr(x, \(y) {
-        # use NA_character_ if it's actually NA
-        ifelse(is.na(y), NA_character_, paste0(y, collapse = ","))
-      })
+      \(x) {
+        purrr::map_chr(x, \(y) {
+          # use NA_character_ if it's actually NA
+          ifelse(all(is.na(y)), NA_character_, paste0(y, collapse = ","))
+        })
+      }
     )
   ) |>
   # pivot by celltype method
@@ -1237,12 +1389,24 @@ types_stats <- metrics_df |>
     )
   ) |>
   dplyr::mutate(
-    # convert characters back to lists for types added and removed prior to counting
-    types_added = purrr::map(types_added, \(x) unlist(stringr::str_split(x, ","))),
-    types_removed = purrr::map(types_removed, \(x) unlist(stringr::str_split(x, ","))),
-    # record NA instead of length if the value is actually NA
-    types_added_count = dplyr::if_else(is.na(types_added), NA_integer_, purrr::map_int(types_added, length)),
-    types_removed_count = dplyr::if_else(is.na(types_removed), NA_integer_, purrr::map_int(types_removed, length))
+    # count types from the character columns first, recording NA if the value is actually NA
+    types_added_count = dplyr::if_else(
+      is.na(types_added),
+      NA_integer_,
+      lengths(stringr::str_split(types_added, ","))
+    ),
+    types_removed_count = dplyr::if_else(
+      is.na(types_removed),
+      NA_integer_,
+      lengths(stringr::str_split(types_removed, ","))
+    ),
+    # then convert characters back to lists for types added and removed
+    types_added = purrr::map(types_added, \(x) {
+      unlist(stringr::str_split(x, ","))
+    }),
+    types_removed = purrr::map(types_removed, \(x) {
+      unlist(stringr::str_split(x, ","))
+    })
   ) |>
   dplyr::relocate(types_added_count, types_removed_count, .before = types_added)
 
@@ -1256,33 +1420,38 @@ has_changed_types <- nrow(changed_types) > 0
 # Summary table for cell type changes
 
 types_summary <- types_stats |>
+  # libraries where the comparison could not be made (NA) are not counted as changed
+  dplyr::mutate(is_changed = !is.na(types_n_changes) & types_n_changes > 0) |>
   dplyr::summarize(
     .by = celltype_method,
     n_libraries = dplyr::n(),
-    n_libraries_changed = sum(types_n_changes > 0),
+    n_libraries_changed = sum(is_changed),
     frac_libraries_changed = n_libraries_changed / n_libraries,
-    mean_n_changed = mean(types_n_changes[types_n_changes > 0]),
-    mean_scaled_dist = mean(types_scaled_dist[types_n_changes > 0]) |> round(4),
-    mean_n_added = mean(types_added_count[types_n_changes > 0]),
-    mean_n_removed = mean(types_removed_count[types_n_changes > 0])
+    mean_n_changed = mean(types_n_changes[is_changed]),
+    mean_scaled_dist = mean(types_scaled_dist[is_changed]) |> round(4),
+    mean_n_added = mean(types_added_count[is_changed]),
+    mean_n_removed = mean(types_removed_count[is_changed])
   )
 
 # Overall text summary
 if (!has_changed_types) {
-  knitr::asis_output("There are no changes in cell type assignments between the reference and comparison runs.")
+  knitr::asis_output(
+    "There are no changes in cell type assignments between the reference and comparison runs."
+  )
 } else {
   type_n_libraries_changed <- length(unique(changed_types$library_id))
   type_n_projects_changed <- length(unique(changed_types$project_id))
 
-
-  glue::glue("
+  glue::glue(
+    "
     A total of **{type_n_libraries_changed}** {ifelse(type_n_libraries_changed == 1, 'library', 'libraries')}
     from **{type_n_projects_changed}** {ifelse(type_n_projects_changed == 1, 'project', 'projects')} had changes in cell type assignments.
 
     In the table below, we show the mean of the minimum number of cells changed, and a scaled measure of the distance between sets of cell assignments.
     With this distance measure, a value of `0` means the cell types are identical, and `1` means that every cell has changed cell type.
     Note that for each of these we calculate the best score for a given set of cell type assignments, as we do not record per-cell assignments in the metrics files used here.
-  ") |>
+  "
+  ) |>
     knitr::asis_output()
 }
 ```
@@ -1298,8 +1467,14 @@ report_table(
   types_summary,
   summary = TRUE,
   colnames = c(
-    "Cell typing method", "Libraries", "Number of libraries changed", "% of libraries changed",
-    "Mean minimum cells changed", "Mean scaled distance", "Mean number of cell types added", "Mean number of cell types removed"
+    "Cell typing method",
+    "Libraries",
+    "Number of libraries changed",
+    "% of libraries changed",
+    "Mean minimum cells changed",
+    "Mean scaled distance",
+    "Mean number of cell types added",
+    "Mean number of cell types removed"
   )
 ) |>
   DT::formatPercentage("frac_libraries_changed", 2)
@@ -1349,10 +1524,16 @@ changed_types |>
   ) |>
   report_table(
     colnames = c(
-      "Project", "Sample", "Library",
-      "Cell type method", "Minimum changed cell types", "Scaled distance",
-      "Added cell type count", "Removed cell type count",
-      "Added cell types", "Removed cell types"
+      "Project",
+      "Sample",
+      "Library",
+      "Cell type method",
+      "Minimum changed cell types",
+      "Scaled distance",
+      "Added cell type count",
+      "Removed cell type count",
+      "Added cell types",
+      "Removed cell types"
     )
   )
 ```
@@ -1361,7 +1542,7 @@ changed_types |>
 
 ### InferCNV
 
-#### Total inferCNV 
+#### Total inferCNV
 
 ```{r}
 total_infercnv_changes <- metrics_df |>
@@ -1408,7 +1589,15 @@ if (!has_total_infercnv_changes) {
 report_table(
   changed_total_infercnv_counts,
   summary = TRUE,
-  colnames = c("Project", "Sample", "Library", "Reference total CNV", "Comparison total CNV", "Change", "% change")
+  colnames = c(
+    "Project",
+    "Sample",
+    "Library",
+    "Reference total CNV",
+    "Comparison total CNV",
+    "Change",
+    "% change"
+  )
 ) |>
   DT::formatPercentage("change_frac", 2)
 ```
@@ -1436,7 +1625,15 @@ ggplot(changed_total_infercnv_counts, aes(x = change_frac * 100)) +
 # a change in one may not appear in the other, so need to consider each separately
 
 # Num reference cells isn't in all versions yet, so explicitly check both columns are present first
-if (all(c("infercnv_num_reference_cells.comp", "infercnv_num_reference_cells.ref") %in% colnames(metrics_df))) {
+if (
+  all(
+    c(
+      "infercnv_num_reference_cells.comp",
+      "infercnv_num_reference_cells.ref"
+    ) %in%
+      colnames(metrics_df)
+  )
+) {
   infercnv_num_ref_changes <- metrics_df |>
     dplyr::select(
       project_id,
@@ -1484,7 +1681,15 @@ if (!has_infercnv_num_ref_changes) {
 report_table(
   changed_infercnv_num_ref_counts,
   summary = TRUE,
-  colnames = c("Project", "Sample", "Library", "Reference inferCNV normal cell count", "Comparison inferCNV normal cell count", "Change", "% change")
+  colnames = c(
+    "Project",
+    "Sample",
+    "Library",
+    "Reference inferCNV normal cell count",
+    "Comparison inferCNV normal cell count",
+    "Change",
+    "% change"
+  )
 ) |>
   DT::formatPercentage("change_frac", 2)
 ```
@@ -1508,9 +1713,21 @@ ggplot(changed_infercnv_num_ref_counts, aes(x = change_frac * 100)) +
 # Now, we check the actual reference cell types
 infercnv_ref_celltype_changes <- metrics_df |>
   dplyr::mutate(
-    infercnv_ref_identical = purrr::map2_lgl(infercnv_reference_cells.ref, infercnv_reference_cells.comp, identical),
-    infercnv_ref_removed = purrr::map2(infercnv_reference_cells.ref, infercnv_reference_cells.comp, setdiff),
-    infercnv_ref_added = purrr::map2(infercnv_reference_cells.comp, infercnv_reference_cells.ref, setdiff)
+    infercnv_ref_identical = purrr::map2_lgl(
+      infercnv_reference_cells.ref,
+      infercnv_reference_cells.comp,
+      identical
+    ),
+    infercnv_ref_removed = purrr::map2(
+      infercnv_reference_cells.ref,
+      infercnv_reference_cells.comp,
+      setdiff
+    ),
+    infercnv_ref_added = purrr::map2(
+      infercnv_reference_cells.comp,
+      infercnv_reference_cells.ref,
+      setdiff
+    )
   ) |>
   dplyr::select(
     project_id,
@@ -1571,13 +1788,17 @@ infercnv_show_df |>
   ) |>
   report_table(
     summary = TRUE,
-    colnames =
-      c(
-        "Project", "Sample", "Library",
-        "Reference cell type count", "Comparison cell type count",
-        "Removed cell type count", "Added cell type count",
-        "Cell types removed", "Cell types added"
-      )
+    colnames = c(
+      "Project",
+      "Sample",
+      "Library",
+      "Reference cell type count",
+      "Comparison cell type count",
+      "Removed cell type count",
+      "Added cell type count",
+      "Cell types removed",
+      "Cell types added"
+    )
   )
 ```
 
