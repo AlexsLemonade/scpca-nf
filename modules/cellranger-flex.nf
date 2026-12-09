@@ -221,7 +221,7 @@ workflow flex_quant{
           meta,
           file("${multi_out}/count/raw_feature_bc_matrix", type: 'dir'),
           versions,
-          file("${per_sample_out}/${meta.library_id}/metrics_summary.csv")
+          file("${per_sample_out}/metrics_summary.csv")
         ]
       }
     .mix(cellranger_flex_multi_flat_ch)
