@@ -248,6 +248,8 @@ celltype_changes <- function(ref_celltypes, comp_celltypes) {
   #   - types_scaled_dist: A scaled distance metric between the two sets of cell types, ranging from 0 (no change) to 1 (all changed)
   #   - types_added: The cell types that were added, if any
   #   - types_removed: The cell types that were removed, if any
+  #   - types_added_count: The number of cell types that were added
+  #   - types_removed_count: The number of cell types that were removed
 
   # return NA if either set is missing or empty (length 0 covers both NULL and empty lists)
   # use a named list so the result unnests into the same columns as other libraries
@@ -256,7 +258,9 @@ celltype_changes <- function(ref_celltypes, comp_celltypes) {
       types_n_changes = NA_real_,
       types_scaled_dist = NA_real_,
       types_added = NA_character_,
-      types_removed = NA_character_
+      types_removed = NA_character_,
+      types_added_count = NA_integer_,
+      types_removed_count = NA_integer_
     ))
   }
 
@@ -289,7 +293,9 @@ celltype_changes <- function(ref_celltypes, comp_celltypes) {
     types_n_changes = types_n_changes,
     types_scaled_dist = types_scaled_dist,
     types_added = types_added,
-    types_removed = types_removed
+    types_removed = types_removed,
+    types_added_count = length(types_added),
+    types_removed_count = length(types_removed)
   ))
 }
 ```
@@ -1389,18 +1395,7 @@ types_stats <- metrics_df |>
     )
   ) |>
   dplyr::mutate(
-    # count types from the character columns first, recording NA if the value is actually NA
-    types_added_count = dplyr::if_else(
-      is.na(types_added),
-      NA_integer_,
-      lengths(stringr::str_split(types_added, ","))
-    ),
-    types_removed_count = dplyr::if_else(
-      is.na(types_removed),
-      NA_integer_,
-      lengths(stringr::str_split(types_removed, ","))
-    ),
-    # then convert characters back to lists for types added and removed
+    # convert characters back to lists for types added and removed
     types_added = purrr::map(types_added, \(x) {
       unlist(stringr::str_split(x, ","))
     }),
