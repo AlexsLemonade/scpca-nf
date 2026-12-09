@@ -5,18 +5,21 @@ nextflow.enable.dsl=2
 //
 // For each selected library, the published `_processed_rna.h5ad` file is used as input.
 // CellAssign is run with `bin/run_cellassign.py` once for each image in `params.cellassign_versions`,
-// and a report comparing each version to the reference version is created with
-// `scripts/compare-metrics/cellassign-evaluation.rmd`.
+// and a single report comparing all versions to the reference is created with
+// `scripts/compare-metrics/cellassign-version-comparison.rmd`.
+// The reference is either the existing CellAssign results from a previous scpca-nf run
+// (`params.cellassign_reference_checkpoints_dir`) or one of the versions that was run.
 //
 // Parameters specific to this workflow are defined in `config/compare_cellassign.config`,
 // which must be provided with `-c`. For example:
 //
 //   nextflow run compare-cellassign.nf \
 //     -c config/compare_cellassign.config \
-//     -profile ccdl_prod,batch,gpu \
+//     -profile batch,gpu \
 //     --project SCPCP000001
 //
 // Libraries are selected with `--project` or `--run_ids`, as in the main workflow.
+// By default, input files and the reference CellAssign results are read from the production results bucket.
 // No files are written to `params.outdir`; all output goes to `params.cellassign_comparison_outdir`:
 //
 //   <cellassign_comparison_outdir>/<version label>/celltype/<library_id>/<unique_id>_cellassign/
@@ -24,16 +27,6 @@ nextflow.enable.dsl=2
 
 include { getVersions; makeJson; parseNA; pullthroughContainer } from './lib/utils.nf'
 
-
-// Read a TSV file with a header row as a list of maps
-def readTsv(tsv_file) {
-  def lines = file(tsv_file).readLines().findAll{ it -> it.trim() }
-  def header = lines[0].split('\t', -1).toList()
-  return lines.drop(1).collect{ line ->
-    def fields = line.split('\t', -1).toList()
-    [header, fields].transpose().collectEntries{ key, value -> [key, value] }
-  }
-}
 
 def check_parameters() {
   def param_error = false
@@ -50,18 +43,34 @@ def check_parameters() {
   }
 
   def versions = params.cellassign_versions
-  if (!(versions instanceof Map) || versions.size() < 2) {
-    log.error("'cellassign_versions' must be a map of at least two version labels and container images.")
+  // if existing results are used as the reference, only one version needs to be run
+  def use_existing_reference = params.cellassign_reference_checkpoints_dir as boolean
+  def min_versions = use_existing_reference ? 1 : 2
+  def label_pattern = /^[A-Za-z0-9._-]+$/
+  if (!(versions instanceof Map) || versions.size() < min_versions) {
+    log.error("'cellassign_versions' must be a map of at least ${min_versions} version label(s) and container image(s).")
     param_error = true
   } else {
-    if (!versions.keySet().every{ it -> it ==~ /^[A-Za-z0-9._-]+$/ }) {
+    if (!versions.keySet().every{ it -> it ==~ label_pattern }) {
       log.error("'cellassign_versions' labels can only contain letters, numbers, '.', '_', and '-'.")
       param_error = true
     }
-    if (!(params.cellassign_reference_version in versions.keySet())) {
-      log.error("'cellassign_reference_version' must be one of the labels in 'cellassign_versions'.")
+    if (use_existing_reference && params.cellassign_reference_version in versions.keySet()) {
+      log.error("'cellassign_reference_version' must not be one of the labels in 'cellassign_versions' when 'cellassign_reference_checkpoints_dir' is set.")
       param_error = true
     }
+    if (!use_existing_reference && !(params.cellassign_reference_version in versions.keySet())) {
+      log.error("'cellassign_reference_version' must be one of the labels in 'cellassign_versions' unless 'cellassign_reference_checkpoints_dir' is set.")
+      param_error = true
+    }
+  }
+  if (!(params.cellassign_reference_version ==~ label_pattern)) {
+    log.error("'cellassign_reference_version' can only contain letters, numbers, '.', '_', and '-'.")
+    param_error = true
+  }
+  if (use_existing_reference && !file(params.cellassign_reference_checkpoints_dir).exists()) {
+    log.error("The 'cellassign_reference_checkpoints_dir' directory '${params.cellassign_reference_checkpoints_dir}' can not be found.")
+    param_error = true
   }
 
   if (!file(params.cellassign_report_template).exists()) {
@@ -157,20 +166,28 @@ process classify_cellassign_version {
 }
 
 
-// Create a report comparing the CellAssign results from two versions
+// Create a single report comparing the CellAssign results from all versions to the reference
 process cellassign_comparison_report {
   container "${pullthroughContainer(params.scpcatools_reports_container, params.pullthrough_registry)}"
   publishDir "${params.cellassign_comparison_outdir}/reports", mode: 'copy'
-  label 'mem_8'
-  tag "${ref_label}-vs-${comp_label}"
+  label 'mem_16'
+  tag "${ref_label}"
   input:
-    tuple val(ref_label), path(ref_dirs, stageAs: 'reference/*'), val(comp_label), path(comp_dirs, stageAs: 'comparison/*')
+    val(ref_label)
+    path(ref_dirs, stageAs: 'reference/*')
+    // comparison directories from different versions have the same names, so each is staged in a numbered directory
+    // versions are identified in the report by the contents of the `scpca-meta.json` files
+    path(comp_dirs, stageAs: 'comparison_?????/*')
     path(report_template)
   output:
     path(report_html)
   script:
-    report_html = "cellassign_${ref_label}_vs_${comp_label}.html"
+    report_html = "cellassign_versions_vs_${ref_label}.html"
     """
+    # gather the comparison directories into a single directory
+    mkdir comparison
+    mv comparison_* comparison/
+
     # copy the template so that rendering happens in the working directory
     cp "${report_template}" cellassign_report.rmd
 
@@ -188,14 +205,13 @@ process cellassign_comparison_report {
         params = list(
           reference_dir = file.path(getwd(), "reference"),
           comparison_dir = file.path(getwd(), "comparison"),
-          reference_label = "${ref_label}",
-          comparison_label = "${comp_label}"
+          reference_label = "${ref_label}"
         )
       )
     '
     """
   stub:
-    report_html = "cellassign_${ref_label}_vs_${comp_label}.html"
+    report_html = "cellassign_versions_vs_${ref_label}.html"
     """
     touch "${report_html}"
     """
@@ -223,12 +239,12 @@ workflow {
   }
 
   // samples that are not cell typed in the main workflow: cell lines and non-human samples
-  def skip_samples = readTsv(params.sample_metafile)
+  def skip_samples = file(params.sample_metafile).splitCsv(header: true, sep: '\t')
     .findAll{ it -> it.is_cell_line.toBoolean() || it.organism != "Homo sapiens" }
     .collect{ it -> it.scpca_sample_id }
 
   // CellAssign reference files for each project: [project_id: reference file path]
-  def cellassign_refs = readTsv(params.project_celltype_metafile)
+  def cellassign_refs = file(params.project_celltype_metafile).splitCsv(header: true, sep: '\t')
     .findAll{ it -> parseNA(it.cellassign_ref_file) }
     .collectEntries{ it -> [it.scpca_project_id, "${params.cellassign_ref_dir}/${it.cellassign_ref_file}".toString()] }
 
@@ -306,21 +322,39 @@ workflow {
   // run CellAssign for every library with every version
   classify_cellassign_version(cellassign_input_ch)
 
-  // group results by version: [version label, [cellassign dirs]]
-  version_results_ch = classify_cellassign_version.out
-    .groupTuple()
-    .branch{ version_label, _cellassign_dirs ->
-      reference: version_label == reference_label
-      comparison: true
-    }
+  if (params.cellassign_reference_checkpoints_dir) {
+    // use existing results from a previous scpca-nf run as the reference
+    reference_dirs_ch = libraries_ch
+      .map{ meta, _processed_h5ad ->
+        file("${params.cellassign_reference_checkpoints_dir}/celltype/${meta.library_id}/${meta.unique_id}_cellassign", type: 'dir')
+      }
+      // libraries with no existing results will be reported as only present in the comparison versions
+      .filter{ it -> it.exists() }
+      .collect()
+    // all versions that were run are compared to the existing results
+    comparison_dirs_ch = classify_cellassign_version.out
+      .map{ _version_label, cellassign_dir -> cellassign_dir }
+      .collect()
+  } else {
+    // use one of the versions that was run as the reference, and compare all others to it
+    version_results_ch = classify_cellassign_version.out
+      .branch{ version_label, _cellassign_dir ->
+        reference: version_label == reference_label
+        comparison: true
+      }
+    reference_dirs_ch = version_results_ch.reference
+      .map{ _version_label, cellassign_dir -> cellassign_dir }
+      .collect()
+    comparison_dirs_ch = version_results_ch.comparison
+      .map{ _version_label, cellassign_dir -> cellassign_dir }
+      .collect()
+  }
 
-  // compare each version to the reference version
-  // [reference label, [reference dirs], comparison label, [comparison dirs]]
-  report_input_ch = version_results_ch.reference
-    .combine(version_results_ch.comparison)
-
+  // create a single report comparing all versions to the reference
   cellassign_comparison_report(
-    report_input_ch,
+    reference_label,
+    reference_dirs_ch,
+    comparison_dirs_ch,
     file(params.cellassign_report_template, checkIfExists: true)
   )
 }

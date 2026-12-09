@@ -1,0 +1,750 @@
+---
+params:
+  reference_dir: ""
+  comparison_dir: ""
+  reference_label: "reference"
+  comparison_label: "comparison"
+  prob_cutoff: 0.9
+  js_cutoff: 0.1
+title: "`CellAssign` version comparison"
+subtitle: "All versions compared to `r params$reference_label`"
+author: "Childhood Cancer Data Lab"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    collapsed: false
+    code_folding: hide
+---
+
+<!--
+This notebook compares CellAssign fits from one or more versions to a single set of reference fits,
+using the prediction matrices and the `scpca-meta.json` files saved with them.
+It is used by the `compare-cellassign.nf` workflow.
+
+Each of `reference_dir` and `comparison_dir` should be a local directory that contains
+`cellassign_predictions.tsv` and `scpca-meta.json` files in directories named `<unique_id>_cellassign`.
+Directories are searched recursively, and fits are matched to the reference fits by `<unique_id>`.
+
+The version of each fit in `comparison_dir` is read from `cellassign_version_label` in its `scpca-meta.json` file.
+Fits with no version label are assigned to the `comparison_label` version.
+Use absolute paths, as relative paths are interpreted relative to this notebook's directory.
+
+The functions for evaluating pairs of fits are the same as in `cellassign-evaluation.rmd`.
+-->
+
+```{r setup}
+#| include: false
+library(ggplot2)
+
+knitr::opts_chunk$set(
+  echo = FALSE,
+  fig.width = 8
+)
+
+theme_set(theme_bw())
+
+stopifnot(
+  "reference_dir must be an existing directory" = dir.exists(params$reference_dir),
+  "comparison_dir must be an existing directory" = dir.exists(params$comparison_dir)
+)
+
+ref_label <- params$reference_label
+prob_cutoff <- params$prob_cutoff
+js_cutoff <- params$js_cutoff
+
+# fields to read from the scpca-meta.json file for each fit
+meta_fields <- c(
+  "cellassign_version_label",
+  "project_id",
+  "scpca_version",
+  "nextflow_version",
+  "scvi_container",
+  "cellassign_batch_size",
+  "cellassign_reference_file"
+)
+```
+
+```{r}
+#| include: false
+# Functions
+
+# read selected fields from the scpca-meta.json file in the same directory as a predictions file
+# returns a one row data frame of character values, with NA for any missing fields
+read_meta <- function(prediction_file) {
+  meta_file <- file.path(dirname(prediction_file), "scpca-meta.json")
+  meta <- list()
+  if (file.exists(meta_file) && file.size(meta_file) > 0) {
+    meta <- jsonlite::read_json(meta_file)
+  }
+  values <- purrr::map_chr(meta_fields, \(field) {
+    value <- unlist(meta[[field]])
+    if (length(value) == 0) NA_character_ else paste(value, collapse = ",")
+  })
+  names(values) <- meta_fields
+  return(tibble::as_tibble_row(values))
+}
+
+# find all cellassign prediction files in a directory
+# returns a data frame with the fit id (from the parent directory name), file path,
+# and metadata from the scpca-meta.json file for each fit
+find_fits <- function(dir) {
+  files <- list.files(
+    normalizePath(dir, mustWork = TRUE),
+    pattern = "^cellassign_predictions\\.tsv$",
+    recursive = TRUE,
+    full.names = TRUE
+  )
+  if (length(files) == 0) {
+    stop("No CellAssign prediction files found in ", dir)
+  }
+  fit_df <- tibble::tibble(
+    fit_id = stringr::str_remove(basename(dirname(files)), "_cellassign$"),
+    file = files
+  )
+  meta_df <- files |>
+    purrr::map(read_meta) |>
+    dplyr::bind_rows()
+  return(dplyr::bind_cols(fit_df, meta_df))
+}
+
+# read a predictions file as a cell x cell type matrix
+# returns NULL if CellAssign was not run (no cell type columns or no cells)
+read_predictions <- function(file) {
+  if (file.size(file) == 0) {
+    return(NULL)
+  }
+  pred_df <- readr::read_tsv(file, show_col_types = FALSE)
+  if (!"barcode" %in% names(pred_df) || ncol(pred_df) < 2 || nrow(pred_df) == 0) {
+    return(NULL)
+  }
+  pred_mat <- pred_df |>
+    dplyr::select(-barcode) |>
+    as.matrix()
+  rownames(pred_mat) <- pred_df$barcode
+  return(pred_mat)
+}
+
+# expand a matrix to include all of the given columns, filling with 0
+expand_columns <- function(mat, all_columns) {
+  expanded <- matrix(
+    0,
+    nrow = nrow(mat),
+    ncol = length(all_columns),
+    dimnames = list(rownames(mat), all_columns)
+  )
+  expanded[, colnames(mat)] <- mat
+  return(expanded)
+}
+
+# per cell statistics from a prediction matrix:
+# label, max probability, margin to the second-best label, and normalized entropy
+cell_stats <- function(mat) {
+  row_idx <- seq_len(nrow(mat))
+  max_idx <- max.col(mat, ties.method = "first")
+  max_prob <- mat[cbind(row_idx, max_idx)]
+
+  # second highest probability, by masking out the highest
+  masked <- mat
+  masked[cbind(row_idx, max_idx)] <- -Inf
+  second_prob <- apply(masked, 1, max)
+
+  # entropy normalized to the maximum possible (uniform across all cell types)
+  plogp <- ifelse(mat > 0, mat * log(mat), 0)
+  entropy <- -rowSums(plogp) / log(ncol(mat))
+
+  tibble::tibble(
+    barcode = rownames(mat),
+    label = colnames(mat)[max_idx],
+    max_prob = max_prob,
+    margin = max_prob - second_prob,
+    entropy = entropy
+  )
+}
+
+# Jensen-Shannon divergence (base 2, so ranges 0-1) between rows of two matrices
+js_divergence <- function(p, q) {
+  m <- (p + q) / 2
+  kl <- function(a, b) {
+    rowSums(ifelse(a > 0, a * log2(a / b), 0))
+  }
+  js <- (kl(p, m) + kl(q, m)) / 2
+  # account for floating point error
+  pmin(pmax(js, 0), 1)
+}
+
+# compare two fits of the same library
+# returns a list with
+#   `info`: a one row data frame of fit-level information
+#   `cells`: a data frame of statistics for the cells present in both fits
+#  `cells` is NULL if either fit was not run
+compare_fits <- function(ref_file, comp_file) {
+  ref_mat <- read_predictions(ref_file)
+  comp_mat <- read_predictions(comp_file)
+
+  info <- tibble::tibble(
+    ref_run = !is.null(ref_mat),
+    comp_run = !is.null(comp_mat)
+  )
+  if (!(info$ref_run && info$comp_run)) {
+    return(list(info = info, cells = NULL))
+  }
+
+  # remove any cells with non-finite values (failed fits)
+  ref_finite <- rowSums(!is.finite(ref_mat)) == 0
+  comp_finite <- rowSums(!is.finite(comp_mat)) == 0
+  info$ref_nonfinite_cells <- sum(!ref_finite)
+  info$comp_nonfinite_cells <- sum(!comp_finite)
+  ref_mat <- ref_mat[ref_finite, , drop = FALSE]
+  comp_mat <- comp_mat[comp_finite, , drop = FALSE]
+
+  # keep only shared cells, in the same order
+  shared_cells <- intersect(rownames(ref_mat), rownames(comp_mat))
+  info$ref_cells <- nrow(ref_mat)
+  info$comp_cells <- nrow(comp_mat)
+  info$shared_cells <- length(shared_cells)
+  info$ref_types <- ncol(ref_mat)
+  info$comp_types <- ncol(comp_mat)
+  info$same_types <- setequal(colnames(ref_mat), colnames(comp_mat))
+  if (length(shared_cells) == 0) {
+    return(list(info = info, cells = NULL))
+  }
+  ref_mat <- ref_mat[shared_cells, , drop = FALSE]
+  comp_mat <- comp_mat[shared_cells, , drop = FALSE]
+
+  ref_stats <- cell_stats(ref_mat)
+  comp_stats <- cell_stats(comp_mat)
+
+  # use the union of cell types to calculate divergence
+  all_types <- union(colnames(ref_mat), colnames(comp_mat))
+  js <- js_divergence(
+    expand_columns(ref_mat, all_types),
+    expand_columns(comp_mat, all_types)
+  )
+
+  cells <- dplyr::inner_join(
+    ref_stats,
+    comp_stats,
+    by = "barcode",
+    suffix = c("_ref", "_comp")
+  ) |>
+    # rename to use ref_ and comp_ prefixes
+    dplyr::rename_with(
+      \(x) stringr::str_replace(x, "^(.*)_(ref|comp)$", "\\2_\\1"),
+      .cols = dplyr::matches("_(ref|comp)$")
+    ) |>
+    dplyr::mutate(js = js)
+
+  return(list(info = info, cells = cells))
+}
+
+# round all double columns for table display
+round_doubles <- function(df, digits = 3) {
+  dplyr::mutate(df, dplyr::across(dplyr::where(is.double), \(x) round(x, digits)))
+}
+```
+
+```{r}
+#| include: false
+# find fits and their metadata
+ref_fits <- find_fits(params$reference_dir)
+if (anyDuplicated(ref_fits$fit_id)) {
+  stop("Duplicate fit ids found in ", params$reference_dir)
+}
+
+comp_fits <- find_fits(params$comparison_dir) |>
+  dplyr::mutate(
+    version = dplyr::coalesce(cellassign_version_label, params$comparison_label),
+    .before = 1
+  )
+if (anyDuplicated(comp_fits[, c("version", "fit_id")])) {
+  stop("Duplicate fit ids found within a version in ", params$comparison_dir)
+}
+versions <- sort(unique(comp_fits$version))
+
+# match each comparison fit to its reference fit
+matched_fits <- dplyr::inner_join(
+  comp_fits,
+  ref_fits,
+  by = "fit_id",
+  suffix = c("_comp", "_ref")
+)
+
+if (nrow(matched_fits) == 0) {
+  stop("No fits were found in both the reference and comparison directories.")
+}
+
+# fits that are only present in the reference or in a comparison version
+unmatched_fits <- dplyr::bind_rows(
+  comp_fits |>
+    dplyr::filter(!fit_id %in% ref_fits$fit_id) |>
+    dplyr::mutate(present_in = version) |>
+    dplyr::select(version, fit_id, present_in),
+  tidyr::expand_grid(version = versions, fit_id = ref_fits$fit_id) |>
+    dplyr::anti_join(comp_fits, by = c("version", "fit_id")) |>
+    dplyr::mutate(present_in = ref_label)
+)
+```
+
+```{r}
+#| include: false
+# read and compare all matched fits
+comparisons <- purrr::map2(
+  matched_fits$file_ref,
+  matched_fits$file_comp,
+  compare_fits
+)
+
+fit_ids <- matched_fits |>
+  dplyr::select(version, fit_id)
+
+fit_info <- comparisons |>
+  purrr::map("info") |>
+  dplyr::bind_rows()
+fit_info <- dplyr::bind_cols(fit_ids, fit_info)
+
+cell_df <- purrr::pmap(
+  list(comparisons, fit_ids$version, fit_ids$fit_id),
+  \(comparison, version, fit_id) {
+    if (is.null(comparison$cells)) {
+      return(NULL)
+    }
+    dplyr::mutate(comparison$cells, version = version, fit_id = fit_id, .before = 1)
+  }
+) |>
+  purrr::compact() |>
+  dplyr::bind_rows()
+
+rm(comparisons)
+
+if (nrow(cell_df) == 0) {
+  stop("No matched fits had CellAssign results in both the reference and a comparison version.")
+}
+
+# fits where cellassign was not run in the reference or the comparison
+not_run_fits <- fit_info |>
+  dplyr::filter(!(ref_run & comp_run)) |>
+  dplyr::select(version, fit_id, ref_run, comp_run)
+
+# summarize each fit
+fit_summary <- cell_df |>
+  dplyr::summarize(
+    ref_median_max_prob = median(ref_max_prob),
+    comp_median_max_prob = median(comp_max_prob),
+    ref_frac_low_prob = mean(ref_max_prob < prob_cutoff),
+    comp_frac_low_prob = mean(comp_max_prob < prob_cutoff),
+    ref_median_margin = median(ref_margin),
+    comp_median_margin = median(comp_margin),
+    ref_mean_entropy = mean(ref_entropy),
+    comp_mean_entropy = mean(comp_entropy),
+    ref_frac_other = mean(ref_label == "other"),
+    comp_frac_other = mean(comp_label == "other"),
+    ref_types_used = as.numeric(dplyr::n_distinct(ref_label)),
+    comp_types_used = as.numeric(dplyr::n_distinct(comp_label)),
+    label_agreement = mean(ref_label == comp_label),
+    ari = mclust::adjustedRandIndex(ref_label, comp_label),
+    mean_js = mean(js),
+    frac_high_js = mean(js > js_cutoff),
+    .by = c(version, fit_id)
+  ) |>
+  dplyr::left_join(
+    fit_info |>
+      dplyr::select(-ref_run, -comp_run),
+    by = c("version", "fit_id")
+  )
+```
+
+## Fits compared
+
+```{r}
+glue::glue(
+  "
+  Reference (`{ref_label}`): **{nrow(ref_fits)}** fits
+
+  Versions compared to the reference: {paste0('`', versions, '`', collapse = ', ')}
+  "
+) |>
+  knitr::asis_output()
+```
+
+The table below shows the number of fits for each version.
+
+- `fits`: the number of fits found for the version.
+- `matched`: the number of fits that were also found in the reference.
+- `evaluated`: the number of matched fits with `CellAssign` results in both the reference and the version, which are evaluated below.
+- `shared_cells`: the total number of cells present in both the reference and the version for the evaluated fits.
+- `different_types`: the number of evaluated fits that used a different set of cell types than the reference.
+- `nonfinite`: the number of evaluated fits that had cells with non-finite probabilities, which were removed.
+
+```{r}
+comp_fits |>
+  dplyr::count(version, name = "fits") |>
+  dplyr::left_join(
+    dplyr::count(matched_fits, version, name = "matched"),
+    by = "version"
+  ) |>
+  dplyr::left_join(
+    fit_summary |>
+      dplyr::summarize(
+        evaluated = dplyr::n(),
+        shared_cells = sum(shared_cells),
+        different_types = sum(!same_types),
+        nonfinite = sum(ref_nonfinite_cells > 0 | comp_nonfinite_cells > 0),
+        .by = version
+      ),
+    by = "version"
+  ) |>
+  dplyr::mutate(dplyr::across(-version, \(x) tidyr::replace_na(x, 0))) |>
+  knitr::kable()
+```
+
+```{r, eval = nrow(unmatched_fits) > 0}
+knitr::asis_output("### Fits not found in both the reference and a version\n")
+DT::datatable(unmatched_fits, rownames = FALSE, filter = "top")
+```
+
+```{r, eval = nrow(not_run_fits) > 0}
+knitr::asis_output("### Fits where `CellAssign` was not run\n")
+DT::datatable(not_run_fits, rownames = FALSE, filter = "top")
+```
+
+## Run metadata
+
+The information in this section comes from the `scpca-meta.json` file saved with each fit.
+Values that were not recorded are shown as `NA`.
+
+### Software versions
+
+This table shows the number of fits for each combination of software versions and settings in the reference and in each version.
+
+```{r}
+dplyr::bind_rows(
+  dplyr::mutate(ref_fits, run = ref_label),
+  dplyr::mutate(comp_fits, run = version)
+) |>
+  dplyr::mutate(run = factor(run, levels = unique(c(ref_label, versions)))) |>
+  dplyr::count(
+    run,
+    scpca_version,
+    nextflow_version,
+    scvi_container,
+    cellassign_batch_size,
+    name = "fits"
+  ) |>
+  knitr::kable()
+```
+
+### `CellAssign` reference files
+
+Differences between fits are only informative about the `CellAssign` version if the same reference file was used for both fits.
+Reference files are compared by file name only, as the directory may differ between runs.
+
+```{r}
+ref_file_df <- matched_fits |>
+  dplyr::mutate(
+    reference_file_ref = basename(cellassign_reference_file_ref),
+    reference_file_comp = basename(cellassign_reference_file_comp),
+    same_reference_file = reference_file_ref == reference_file_comp
+  ) |>
+  dplyr::select(version, fit_id, reference_file_ref, reference_file_comp, same_reference_file)
+
+ref_file_df |>
+  dplyr::summarize(
+    same_file = sum(same_reference_file, na.rm = TRUE),
+    different_file = sum(!same_reference_file, na.rm = TRUE),
+    not_recorded = sum(is.na(same_reference_file)),
+    .by = version
+  ) |>
+  knitr::kable()
+```
+
+```{r}
+different_ref_df <- ref_file_df |>
+  dplyr::filter(!same_reference_file | is.na(same_reference_file)) |>
+  dplyr::select(-same_reference_file)
+```
+
+```{r, eval = nrow(different_ref_df) > 0}
+knitr::asis_output("Fits where the reference file was different or was not recorded:\n")
+DT::datatable(
+  different_ref_df,
+  rownames = FALSE,
+  filter = "top",
+  colnames = c(
+    "version",
+    "fit_id",
+    glue::glue("Reference file ({ref_label})"),
+    "Reference file (version)"
+  )
+)
+```
+
+## Summary of agreement with the reference
+
+Each row summarizes the comparison of one version to the `r ref_label` fits.
+
+- `libraries`: the number of libraries evaluated.
+- `cell_agreement`: the fraction of all cells assigned the same cell type as in the reference.
+- `median_agreement` and `min_agreement`: the median and minimum across libraries of the fraction of cells assigned the same cell type as in the reference.
+- `identical_libraries`: the number of libraries where all cells were assigned the same cell type as in the reference.
+- `median_ari`: the median across libraries of the adjusted Rand index between the cell type assignments.
+- `mean_js`: the mean Jensen-Shannon divergence between the cell type probabilities for all cells.
+  This ranges from 0 for identical probabilities to 1 for no overlap.
+- `frac_high_js`: the fraction of all cells with a Jensen-Shannon divergence above `r js_cutoff`.
+
+```{r}
+cell_df |>
+  dplyr::summarize(
+    libraries = dplyr::n_distinct(fit_id),
+    cells = dplyr::n(),
+    cell_agreement = mean(ref_label == comp_label),
+    mean_js = mean(js),
+    frac_high_js = mean(js > js_cutoff),
+    .by = version
+  ) |>
+  dplyr::left_join(
+    fit_summary |>
+      dplyr::summarize(
+        median_agreement = median(label_agreement),
+        min_agreement = min(label_agreement),
+        identical_libraries = sum(label_agreement == 1),
+        median_ari = median(ari, na.rm = TRUE),
+        .by = version
+      ),
+    by = "version"
+  ) |>
+  dplyr::arrange(version) |>
+  dplyr::select(
+    version,
+    libraries,
+    cells,
+    cell_agreement,
+    median_agreement,
+    min_agreement,
+    identical_libraries,
+    median_ari,
+    mean_js,
+    frac_high_js
+  ) |>
+  round_doubles() |>
+  knitr::kable()
+```
+
+### Agreement by library
+
+Each point is a library.
+
+- `label_agreement`: the fraction of cells assigned the same cell type as in the reference.
+- `ari`: the adjusted Rand index between the cell type assignments.
+- `mean_js`: the mean Jensen-Shannon divergence between the cell type probabilities of each cell.
+- `frac_high_js`: the fraction of cells with a Jensen-Shannon divergence above `r js_cutoff`.
+
+```{r, fig.height = 6}
+fit_summary |>
+  dplyr::select(version, fit_id, label_agreement, ari, mean_js, frac_high_js) |>
+  tidyr::pivot_longer(c(-version, -fit_id), names_to = "metric") |>
+  ggplot() +
+  aes(x = version, y = value, color = version) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.2, height = 0, alpha = 0.5) +
+  facet_wrap(vars(metric), scales = "free_y") +
+  labs(x = NULL, y = "Value") +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+```{r, fig.height = 4}
+ggplot(fit_summary) +
+  aes(x = shared_cells, y = label_agreement, color = version) +
+  geom_point(alpha = 0.5) +
+  scale_x_log10() +
+  labs(x = "Number of cells", y = "Label agreement", color = "Version")
+```
+
+## Quality of individual fits
+
+The measures in this section are calculated separately for each fit, using only the cells that are present in both the reference and the version.
+They describe how confident each fit is, not whether it is correct.
+
+- `median_max_prob`: the median probability of the assigned cell type.
+- `frac_low_prob`: the fraction of cells where the probability of the assigned cell type is below `r prob_cutoff`.
+- `median_margin`: the median difference between the probabilities of the best and second-best cell types.
+- `mean_entropy`: the mean entropy of the cell type probabilities for each cell, scaled so that 0 is a single certain cell type and 1 is equal probability for all cell types.
+- `frac_other`: the fraction of cells assigned to `other`, which are reported as "Unknown cell type".
+- `types_used`: the number of cell types with at least one cell assigned.
+
+Each point is a library, and points on the diagonal line have the same value in the reference and the version.
+
+```{r, fig.height = 7}
+fit_metrics_df <- fit_summary |>
+  dplyr::select(
+    version,
+    fit_id,
+    dplyr::matches("^(ref|comp)_(median|frac_low|mean|frac_other|types_used)")
+  ) |>
+  tidyr::pivot_longer(
+    c(-version, -fit_id),
+    names_to = c("run", "metric"),
+    names_pattern = "^(ref|comp)_(.*)$"
+  ) |>
+  tidyr::pivot_wider(names_from = run, values_from = value)
+
+ggplot(fit_metrics_df) +
+  aes(x = ref, y = comp, color = version) +
+  geom_abline(color = "grey50", linetype = "dashed") +
+  geom_point(alpha = 0.5) +
+  # add swapped points invisibly so both axes of each panel have the same range
+  geom_blank(aes(x = comp, y = ref)) +
+  facet_wrap(vars(metric), scales = "free") +
+  labs(x = ref_label, y = "Version", color = "Version") +
+  theme(legend.position = "bottom")
+```
+
+## Agreement by assignment probability
+
+If the probability of the assigned cell type is a good indicator of how stable an assignment is, cells with high probabilities should rarely change cell type.
+The plots below group cells from all libraries by the probability of their assigned cell type in the `r ref_label` fits.
+
+```{r, fig.height = 6}
+prob_bin_df <- cell_df |>
+  dplyr::mutate(
+    prob_bin = cut(ref_max_prob, breaks = seq(0, 1, 0.1), include.lowest = TRUE)
+  ) |>
+  dplyr::summarize(
+    n_cells = dplyr::n(),
+    label_agreement = mean(ref_label == comp_label),
+    mean_js = mean(js),
+    .by = c(version, prob_bin)
+  ) |>
+  dplyr::arrange(version, prob_bin)
+
+prob_bin_df |>
+  tidyr::pivot_longer(
+    c(label_agreement, mean_js, n_cells),
+    names_to = "metric"
+  ) |>
+  ggplot() +
+  aes(x = prob_bin, y = value, fill = version) +
+  geom_col(position = position_dodge(preserve = "single")) +
+  facet_wrap(vars(metric), scales = "free_y", ncol = 1) +
+  labs(
+    x = glue::glue("Probability of assigned cell type ({ref_label})"),
+    y = "Value",
+    fill = "Version"
+  ) +
+  theme(legend.position = "bottom")
+```
+
+```{r}
+prob_bin_df |>
+  round_doubles() |>
+  DT::datatable(rownames = FALSE, filter = "top")
+```
+
+## Agreement by cell type
+
+This table shows, for each cell type assigned in the `r ref_label` fits, the fraction of cells that were assigned the same cell type in each version.
+
+```{r}
+cell_df |>
+  dplyr::summarize(
+    n_cells = dplyr::n(),
+    n_libraries = dplyr::n_distinct(fit_id),
+    label_agreement = mean(ref_label == comp_label),
+    median_max_prob = median(ref_max_prob),
+    .by = c(version, ref_label)
+  ) |>
+  dplyr::arrange(label_agreement) |>
+  round_doubles() |>
+  DT::datatable(rownames = FALSE, filter = "top")
+```
+
+## Most common cell type changes
+
+```{r}
+changed_df <- cell_df |>
+  dplyr::filter(ref_label != comp_label)
+```
+
+```{r, eval = nrow(changed_df) > 0}
+changed_df |>
+  dplyr::summarize(
+    n_cells = dplyr::n(),
+    n_libraries = dplyr::n_distinct(fit_id),
+    median_ref_max_prob = median(ref_max_prob),
+    median_comp_max_prob = median(comp_max_prob),
+    .by = c(version, ref_label, comp_label)
+  ) |>
+  dplyr::arrange(dplyr::desc(n_cells)) |>
+  round_doubles() |>
+  DT::datatable(
+    rownames = FALSE,
+    filter = "top",
+    colnames = c(
+      "Version",
+      glue::glue("Cell type ({ref_label})"),
+      "Cell type (version)",
+      "Cells",
+      "Libraries",
+      glue::glue("Median probability ({ref_label})"),
+      "Median probability (version)"
+    )
+  )
+```
+
+```{r, eval = nrow(changed_df) == 0}
+knitr::asis_output("No cells changed cell type in any version.")
+```
+
+## Library details
+
+Columns that start with `ref_` are for the `r ref_label` fits, and columns that start with `comp_` are for the version in each row.
+
+```{r}
+fit_summary |>
+  dplyr::left_join(
+    matched_fits |>
+      dplyr::transmute(
+        version,
+        fit_id,
+        project_id = dplyr::coalesce(project_id_comp, project_id_ref),
+        ref_scpca_version = scpca_version_ref,
+        comp_scpca_version = scpca_version_comp,
+        comp_batch_size = cellassign_batch_size_comp
+      ),
+    by = c("version", "fit_id")
+  ) |>
+  dplyr::select(
+    version,
+    fit_id,
+    project_id,
+    shared_cells,
+    label_agreement,
+    ari,
+    mean_js,
+    frac_high_js,
+    dplyr::matches("^(ref|comp)_(median_max_prob|frac_low_prob|mean_entropy|frac_other|types_used)"),
+    ref_cells,
+    comp_cells,
+    same_types,
+    ref_scpca_version,
+    comp_scpca_version,
+    comp_batch_size
+  ) |>
+  dplyr::arrange(label_agreement) |>
+  round_doubles() |>
+  DT::datatable(
+    rownames = FALSE,
+    filter = "top",
+    options = list(scrollX = TRUE)
+  )
+```
+
+## Session info
+
+```{r}
+sessionInfo()
+```
