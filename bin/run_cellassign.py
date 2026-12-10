@@ -14,7 +14,40 @@ import anndata as adata
 import numpy as np
 import pandas as pd
 import scvi
+import torch
 from scvi.external import CellAssign
+
+
+def get_theta(model: CellAssign) -> np.ndarray:
+    """Get the cell type proportions (theta) from a CellAssign model."""
+    theta_logit = model.module.theta_logit.detach().cpu()
+    return torch.softmax(theta_logit, dim=-1).numpy()
+
+
+def get_history_table(history: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """
+    Convert the training history of a model to a single long-format table.
+
+    The history is a dictionary of data frames, one per metric,
+    each indexed by either epoch or step.
+    """
+    columns = ["metric", "index_type", "index", "value"]
+    metric_tables = [
+        pd.DataFrame(
+            {
+                "metric": str(column),
+                "index_type": metric_df.index.name or "step",
+                "index": metric_df.index.to_numpy(),
+                "value": metric_df[column].to_numpy(),
+            }
+        )
+        for metric_df in history.values()
+        for column in metric_df.columns
+    ]
+    if not metric_tables:
+        return pd.DataFrame(columns=columns)
+    return pd.concat(metric_tables, ignore_index=True)[columns]
+
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
@@ -37,6 +70,20 @@ parser.add_argument(
     dest="reference",
     required=True,
     help="Path to marker by cell type reference file, should end in tsv",
+)
+parser.add_argument(
+    "--output_history",
+    dest="output_history",
+    default=None,
+    help="Optional path to save the training history, should end in tsv."
+    " No file is created if CellAssign is not run.",
+)
+parser.add_argument(
+    "--output_parameters",
+    dest="output_parameters",
+    default=None,
+    help="Optional path to save the initial and final cell type proportions, should end in tsv."
+    " No file is created if CellAssign is not run.",
 )
 parser.add_argument(
     "-s",
@@ -90,6 +137,12 @@ if not os.path.exists(args.reference):
 if not args.output_predictions.casefold().endswith(".tsv"):
     raise ValueError("--output_predictions must provide a file path ending in tsv")
 
+# make sure optional output file paths are tsv files
+for arg_name in ["output_history", "output_parameters"]:
+    arg_value = getattr(args, arg_name)
+    if arg_value and not arg_value.casefold().endswith(".tsv"):
+        raise ValueError(f"--{arg_name} must provide a file path ending in tsv")
+
 # read in references as marker gene tables
 ref_matrix = pd.read_csv(args.reference, sep="\t", index_col="ensembl_id")
 
@@ -133,10 +186,28 @@ else:
     # train and assign cell types
     scvi.external.CellAssign.setup_anndata(subset_adata, size_factor_key="size_factor")
     model = CellAssign(subset_adata, ref_matrix)
+    # save the cell type proportions before training
+    initial_theta = get_theta(model)
     # smaller than default batch to preserve memory
     model.train(accelerator="auto", devices="auto", batch_size=args.batch_size)
     predictions = model.predict()
     predictions["barcode"] = subset_adata.obs_names
+
+    # write out the training history
+    if args.output_history:
+        get_history_table(model.history).to_csv(
+            args.output_history, sep="\t", index=False
+        )
+
+    # write out the cell type proportions before and after training
+    if args.output_parameters:
+        pd.DataFrame(
+            {
+                "celltype": model.cell_type_markers.columns,
+                "initial_theta": initial_theta,
+                "final_theta": get_theta(model),
+            }
+        ).to_csv(args.output_parameters, sep="\t", index=False)
 
 
 # write out predictions as tsv

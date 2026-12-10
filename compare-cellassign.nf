@@ -4,8 +4,8 @@ nextflow.enable.dsl=2
 // Compare CellAssign results across versions of the scvi-tools Docker image
 //
 // For each selected library, the published `_processed_rna.h5ad` file is used as input.
-// CellAssign is run with `bin/run_cellassign.py` once for each image in `params.cellassign_versions`,
-// and a single report comparing all versions to the reference is created with
+// CellAssign is run with `bin/run_cellassign.py` once for each image in `params.cellassign_versions`
+// and each random seed in `params.cellassign_seeds`, and a single report comparing all versions to the reference is created with
 // `scripts/compare-metrics/cellassign-version-comparison.rmd`.
 // The reference is either the existing CellAssign results from a previous scpca-nf run
 // (`params.cellassign_reference_checkpoints_dir`) or one of the versions that was run.
@@ -22,7 +22,7 @@ nextflow.enable.dsl=2
 // By default, input files and the reference CellAssign results are read from the production results bucket.
 // No files are written to `params.outdir`; all output goes to `params.cellassign_comparison_outdir`:
 //
-//   <cellassign_comparison_outdir>/<version label>/celltype/<library_id>/<unique_id>_cellassign/
+//   <cellassign_comparison_outdir>/<version label>/seed-<seed>/celltype/<library_id>/<unique_id>_cellassign/
 //   <cellassign_comparison_outdir>/reports/
 
 include { getVersions; makeJson; parseNA; pullthroughContainer } from './lib/utils.nf'
@@ -43,14 +43,20 @@ def check_parameters() {
   }
 
   def versions = params.cellassign_versions
-  // if existing results are used as the reference, only one version needs to be run
+  // only one version needs to be run, as other seeds of the reference version are compared to the reference
   def use_existing_reference = params.cellassign_reference_checkpoints_dir as boolean
-  def min_versions = use_existing_reference ? 1 : 2
+  def min_versions = 1
   def label_pattern = /^[A-Za-z0-9._-]+$/
   if (!(versions instanceof Map) || versions.size() < min_versions) {
     log.error("'cellassign_versions' must be a map of at least ${min_versions} version label(s) and container image(s).")
     param_error = true
   } else {
+    // each version is either a container image or a map with an `image` and optional `gpu` setting
+    def valid_version = { version -> version instanceof CharSequence || (version instanceof Map && version.image) }
+    if (!versions.values().every{ it -> valid_version(it) }) {
+      log.error("Each of the 'cellassign_versions' must be a container image or a map with an 'image' value.")
+      param_error = true
+    }
     if (!versions.keySet().every{ it -> it ==~ label_pattern }) {
       log.error("'cellassign_versions' labels can only contain letters, numbers, '.', '_', and '-'.")
       param_error = true
@@ -70,6 +76,16 @@ def check_parameters() {
   }
   if (use_existing_reference && !file(params.cellassign_reference_checkpoints_dir).exists()) {
     log.error("The 'cellassign_reference_checkpoints_dir' directory '${params.cellassign_reference_checkpoints_dir}' can not be found.")
+    param_error = true
+  }
+
+  def seeds = params.cellassign_seeds
+  if (!(seeds instanceof List) || seeds.isEmpty() || !seeds.every{ it -> it instanceof Integer } || seeds.unique(false).size() != seeds.size()) {
+    log.error("'cellassign_seeds' must be a list of one or more unique integers.")
+    param_error = true
+  }
+  if (![params.cellassign_gpu_batch_size, params.cellassign_cpu_batch_size].every{ it -> it instanceof Integer && it > 0 }) {
+    log.error("'cellassign_gpu_batch_size' and 'cellassign_cpu_batch_size' must be positive integers.")
     param_error = true
   }
 
@@ -100,33 +116,40 @@ def check_parameters() {
 }
 
 
-// Run CellAssign with a specific version of the scvi-tools image
+// Run CellAssign with a specific version of the scvi-tools image and a specific random seed
 // This follows `classify_cellassign` in `modules/classify-celltypes.nf`,
-// but the container and output location depend on the version.
+// but the container, seed, and output location depend on the version.
+// A GPU is only requested when `use_gpu` is true and the `gpu` profile is used
+// (see the `accelerator` setting in compare_cellassign.config).
 // The published processed AnnData files have normalized counts in `X` and raw counts in `raw.X`,
 // but `run_cellassign.py` expects raw counts in `X` (as created by the `convert_anndata` process),
 // so a minimal AnnData file with the raw counts as `X` is created first.
 process classify_cellassign_version {
   container { pullthroughContainer(version_container, params.pullthrough_registry) }
   publishDir (
-    path: "${params.cellassign_comparison_outdir}/${version_label}/celltype/${meta.library_id}",
+    path: "${params.cellassign_comparison_outdir}/${version_label}/seed-${seed}/celltype/${meta.library_id}",
     mode: 'copy'
   )
   label 'long_running'
   label 'process_gpu'
-  // cpu and memory requirements are set in compare_cellassign.config for this process
-  tag "${meta.unique_id}-${version_label}"
+  // accelerator, cpu, and memory requirements are set in compare_cellassign.config for this process
+  tag "${meta.unique_id}-${version_label}-seed${seed}"
   input:
-    tuple val(meta), path(processed_h5ad), path(cellassign_reference_file), val(version_label), val(version_container)
+    tuple val(meta), path(processed_h5ad), path(cellassign_reference_file), val(version_label), val(version_container), val(use_gpu), val(seed)
   output:
-    tuple val(version_label), path(cellassign_dir)
+    tuple val(version_label), val(seed), path(cellassign_dir)
   script:
     cellassign_dir = "${meta.unique_id}_cellassign"
+    // the starting batch size depends on whether a GPU is used, and is halved for each retry to avoid memory issues
+    start_batch_size = task.accelerator ? params.cellassign_gpu_batch_size : params.cellassign_cpu_batch_size
+    batch_size = Math.max(1, start_batch_size.intdiv(2 ** (task.attempt - 1)))
     meta_json = makeJson(
       meta + getVersions() + [
         cellassign_version_label: version_label,
+        cellassign_seed: seed,
+        cellassign_accelerator: task.accelerator ? 'gpu' : 'cpu',
         scvi_container: version_container,
-        cellassign_batch_size: 256 / 2 ** (task.attempt - 1)
+        cellassign_batch_size: batch_size
       ]
     )
     """
@@ -142,10 +165,12 @@ process classify_cellassign_version {
     run_cellassign.py \
       --anndata_file "processed_counts.h5ad" \
       --output_predictions "${cellassign_dir}/cellassign_predictions.tsv" \
+      --output_history "${cellassign_dir}/cellassign_history.tsv" \
+      --output_parameters "${cellassign_dir}/cellassign_parameters.tsv" \
       --reference "${cellassign_reference_file}" \
-      --seed ${params.seed} \
+      --seed ${seed} \
       --threads ${task.cpus} \
-      --batch_size ${256 / 2 ** (task.attempt - 1)} # reduce batch size for each retry to avoid memory issues
+      --batch_size ${batch_size}
 
     # write out meta file
     echo '${meta_json}' > "${cellassign_dir}/scpca-meta.json"
@@ -155,6 +180,7 @@ process classify_cellassign_version {
     meta_json = makeJson(
       meta + getVersions() + [
         cellassign_version_label: version_label,
+        cellassign_seed: seed,
         scvi_container: version_container
       ]
     )
@@ -307,19 +333,28 @@ workflow {
     // only include libraries where the h5ad file exists and is not empty
     .filter{ it -> it[1].exists() && it[1].size() > 0 }
 
-  // channel of [version label, container image]
+  // channel of [version label, container image, use gpu]
+  // versions are either a container image, or a map with an `image` and an optional `gpu` setting (default true)
   versions_ch = channel.fromList(
-    params.cellassign_versions.collect{ label, container_image -> [label.toString(), container_image.toString()] }
+    params.cellassign_versions.collect{ label, version ->
+      version instanceof Map
+        ? [label.toString(), version.image.toString(), version.gpu == null ? true : version.gpu as boolean]
+        : [label.toString(), version.toString(), true]
+    }
   )
 
-  // [meta, processed h5ad, cellassign reference file, version label, container image]
+  // channel of random seeds
+  seeds_ch = channel.fromList(params.cellassign_seeds)
+
+  // [meta, processed h5ad, cellassign reference file, version label, container image, use gpu, seed]
   cellassign_input_ch = libraries_ch
     .map{ meta, processed_h5ad ->
       [meta, processed_h5ad, file(meta.cellassign_reference_file, checkIfExists: true)]
     }
     .combine(versions_ch)
+    .combine(seeds_ch)
 
-  // run CellAssign for every library with every version
+  // run CellAssign for every library with every version and seed
   classify_cellassign_version(cellassign_input_ch)
 
   if (params.cellassign_reference_checkpoints_dir) {
@@ -333,20 +368,22 @@ workflow {
       .collect()
     // all versions that were run are compared to the existing results
     comparison_dirs_ch = classify_cellassign_version.out
-      .map{ _version_label, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, cellassign_dir -> cellassign_dir }
       .collect()
   } else {
     // use one of the versions that was run as the reference, and compare all others to it
+    // only the first seed is used for the reference, so other seeds of the reference version are also compared to it
+    def reference_seed = params.cellassign_seeds[0]
     version_results_ch = classify_cellassign_version.out
-      .branch{ version_label, _cellassign_dir ->
-        reference: version_label == reference_label
+      .branch{ version_label, seed, _cellassign_dir ->
+        reference: version_label == reference_label && seed == reference_seed
         comparison: true
       }
     reference_dirs_ch = version_results_ch.reference
-      .map{ _version_label, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, cellassign_dir -> cellassign_dir }
       .collect()
     comparison_dirs_ch = version_results_ch.comparison
-      .map{ _version_label, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, cellassign_dir -> cellassign_dir }
       .collect()
   }
 
