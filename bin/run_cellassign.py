@@ -62,6 +62,18 @@ parser.add_argument(
     type=int,
     help="Batch size to use when training the CellAssign model",
 )
+parser.add_argument(
+    "-m",
+    "--min_markers",
+    dest="min_markers",
+    default=5,
+    type=int,
+    help=(
+        "Minimum number of marker genes a cell type must have to be included in the model."
+        " Only marker genes that are present in the AnnData object are counted."
+        " The `other` cell type is always retained."
+    ),
+)
 
 args = parser.parse_args()
 
@@ -105,6 +117,33 @@ shared_genes = sorted(set(ref_matrix.index) & set(annotated_adata.var_names))
 if not shared_genes:
     raise ValueError(
         "--reference does not include any genes found in the provided --anndata_file."
+    )
+
+# subset the reference to shared genes, so marker counts reflect the genes used by the model
+ref_matrix = ref_matrix.loc[shared_genes]
+
+# remove cell types with too few marker genes, always keeping the `other` cell type
+marker_counts = ref_matrix.sum(axis=0)
+removed_celltypes = [
+    celltype
+    for celltype, n_markers in marker_counts.items()
+    if n_markers < args.min_markers and celltype != "other"
+]
+
+if removed_celltypes:
+    print(
+        f"Removing {len(removed_celltypes)} cell type(s) with fewer than"
+        f" {args.min_markers} marker genes: {', '.join(removed_celltypes)}"
+    )
+    ref_matrix = ref_matrix.drop(columns=removed_celltypes)
+    # remove genes that are no longer markers for any of the remaining cell types
+    ref_matrix = ref_matrix.loc[ref_matrix.sum(axis=1) > 0]
+    shared_genes = sorted(set(ref_matrix.index))
+
+# check that there are still cell types with marker genes
+if not (ref_matrix.columns != "other").any():
+    raise ValueError(
+        f"--reference does not include any cell types with at least {args.min_markers} marker genes."
     )
 
 # create a new anndata object with only shared genes and minimal info

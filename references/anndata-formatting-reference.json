@@ -418,7 +418,8 @@
                     "cellassign_reference": "str",
                     "cellassign_reference_organs": "str",
                     "cellassign_reference_source": "str",
-                    "cellassign_reference_version": "str"
+                    "cellassign_reference_version": "str",
+                    "cellassign_min_markers": "int"
                 },
                 "has_scimilarity": {
                     "celltype_methods": "numpy.ndarray",

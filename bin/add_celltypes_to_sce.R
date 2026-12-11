@@ -140,6 +140,7 @@ add_singler_results <- function(sce, singler_results, singler_model_file) {
 #' @param sce SingleCellExperiment object
 #' @param predictions CellAssign predictions data frame
 #' @param cellassign_ref_file Path to CellAssign reference file
+#' @param cellassign_min_markers Minimum number of marker genes per cell type used when running CellAssign
 #' @param celltype_ref_metafile Path to cell type reference metadata file
 #' @param panglao_ref_file Path to Panglao ontology reference file
 #'
@@ -148,6 +149,7 @@ add_cellassign_results <- function(
   sce,
   predictions,
   cellassign_ref_file,
+  cellassign_min_markers,
   celltype_ref_metafile,
   panglao_ref_file
 ) {
@@ -208,6 +210,9 @@ add_cellassign_results <- function(
     stop("Failed to obtain CellAssign reference organ list.")
   }
   metadata(sce)$cellassign_reference_organs <- cellassign_organs
+
+  # add the minimum number of marker genes used to include a cell type
+  metadata(sce)$cellassign_min_markers <- as.integer(cellassign_min_markers)
 
   return(sce)
 }
@@ -501,6 +506,13 @@ option_list <- list(
     default = ""
   ),
   make_option(
+    opt_str = c("--cellassign_meta_file"),
+    type = "character",
+    help = "Path to the `scpca-meta.json` file saved with the CellAssign predictions.
+      This file is used to obtain the minimum number of marker genes used when running CellAssign.",
+    default = ""
+  ),
+  make_option(
     opt_str = c("--celltype_ref_metafile"),
     type = "character",
     help = "Metadata TSV file containing cell type reference metadata.
@@ -617,6 +629,7 @@ if (has_cellassign) {
   # check that cellassign reference info is provided
   stopifnot(
     "CellAssign reference filename must be provided" = opt$cellassign_ref_file != "",
+    "CellAssign metadata file does not exist" = file.exists(opt$cellassign_meta_file),
     "Cell type reference metadata file does not exist" = file.exists(opt$celltype_ref_metafile),
     "Panglo ontology reference file does not exist" = file.exists(opt$panglao_ontology_ref)
   )
@@ -637,11 +650,19 @@ if (has_cellassign) {
     # if failed then note that in the cell type column
     sce$cellassign_celltype_annotation <- "Not run"
   } else {
+    # get the minimum number of marker genes that was used when running CellAssign
+    cellassign_min_markers <- jsonlite::read_json(opt$cellassign_meta_file)$cellassign_min_markers
+    # results created before this option existed used all cell types, which is the same as a minimum of 0
+    if (is.null(cellassign_min_markers)) {
+      cellassign_min_markers <- 0
+    }
+
     # add cellassign results to sce
     sce <- add_cellassign_results(
       sce,
       cellassign_df,
       opt$cellassign_ref_file,
+      cellassign_min_markers,
       opt$celltype_ref_metafile,
       opt$panglao_ontology_ref
     )
