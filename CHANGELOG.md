@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - New Docker container for `scimilarity`
+- New `cellassign_min_markers` parameter (default 5) to exclude cell types with few marker genes when running `CellAssign`
 
 ### Changed
 
