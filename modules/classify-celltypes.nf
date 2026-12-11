@@ -74,6 +74,7 @@ process classify_cellassign {
       --anndata_file "${processed_h5ad}" \
       --output_predictions "${cellassign_dir}/cellassign_predictions.tsv" \
       --reference "${cellassign_reference_file}" \
+      --min_markers ${meta.cellassign_min_markers} \
       --seed ${params.seed} \
       --threads ${task.cpus} \
       --batch_size ${256 / 2 ** (task.attempt - 1)} # reduce batch size for each retry to avoid memory issues
@@ -154,6 +155,8 @@ process add_celltypes_to_sce {
     annotated_rds = "${meta.unique_id}_processed_annotated.rds"
     def singler_results = singler_dir ? "${singler_dir}/singler_results.rds": ""
     def cellassign_predictions = cellassign_dir ? "${cellassign_dir}/cellassign_predictions.tsv" : ""
+    // use the metadata stored with the predictions, as existing results may have been used
+    def cellassign_meta_file = cellassign_dir ? "${cellassign_dir}/scpca-meta.json" : ""
     def scimilarity_results = scimilarity_dir ? "${scimilarity_dir}/scimilarity_predictions.tsv" : ""
 
     """
@@ -164,6 +167,7 @@ process add_celltypes_to_sce {
       --singler_model_file "${meta.singler_model_file}" \
       --cellassign_predictions  "${cellassign_predictions}" \
       --cellassign_ref_file "${meta.cellassign_reference_file}" \
+      --cellassign_meta_file "${cellassign_meta_file}" \
       --celltype_ref_metafile "${celltype_ref_metadata}" \
       --panglao_ontology_ref "${panglao_ref_file}" \
       --scimilarity_results "${scimilarity_results}" \
@@ -244,6 +248,7 @@ workflow annotate_celltypes {
         // reference files
         meta.singler_model_file = singler_model_file
         meta.cellassign_reference_file = cellassign_reference_file
+        meta.cellassign_min_markers = params.cellassign_min_markers
         meta.scimilarity_model_dir = params.scimilarity_model_dir
         meta.scimilarity_ontology_map_file = params.scimilarity_ontology_map_file
         // output files
