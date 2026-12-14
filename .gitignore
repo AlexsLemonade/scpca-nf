@@ -27,3 +27,5 @@ scripts/compare-metrics/metrics.rds
 
 # schema backup file
 cavatica/sb_nextflow_schema.yaml.bak
+
+.scratch/
