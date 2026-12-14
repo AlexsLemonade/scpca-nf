@@ -4,8 +4,9 @@ nextflow.enable.dsl=2
 // Compare CellAssign results across versions of the scvi-tools Docker image
 //
 // For each selected library, the published `_processed_rna.h5ad` file is used as input.
-// CellAssign is run with `bin/run_cellassign.py` once for each image in `params.cellassign_versions`
-// and each random seed in `params.cellassign_seeds`, and a single report comparing all versions to the reference is created with
+// CellAssign is run with `bin/run_cellassign.py` once for each image in `params.cellassign_versions`,
+// each random seed in `params.cellassign_seeds`, and each minimum number of marker genes in `params.cellassign_min_marker_thresholds`,
+// and a single report comparing all versions to the reference is created with
 // `scripts/compare-metrics/cellassign-version-comparison.rmd`.
 // The reference is either the existing CellAssign results from a previous scpca-nf run
 // (`params.cellassign_reference_checkpoints_dir`) or one of the versions that was run.
@@ -22,7 +23,7 @@ nextflow.enable.dsl=2
 // By default, input files and the reference CellAssign results are read from the production results bucket.
 // No files are written to `params.outdir`; all output goes to `params.cellassign_comparison_outdir`:
 //
-//   <cellassign_comparison_outdir>/<version label>/seed-<seed>/celltype/<library_id>/<unique_id>_cellassign/
+//   <cellassign_comparison_outdir>/<version label>/min-markers-<min markers>/seed-<seed>/celltype/<library_id>/<unique_id>_cellassign/
 //   <cellassign_comparison_outdir>/reports/
 
 include { getVersions; makeJson; parseNA; pullthroughContainer } from './lib/utils.nf'
@@ -84,6 +85,11 @@ def check_parameters() {
     log.error("'cellassign_seeds' must be a list of one or more unique integers.")
     param_error = true
   }
+  def min_markers = params.cellassign_min_marker_thresholds
+  if (!(min_markers instanceof List) || min_markers.isEmpty() || !min_markers.every{ it -> it instanceof Integer && it >= 0 } || min_markers.unique(false).size() != min_markers.size()) {
+    log.error("'cellassign_min_marker_thresholds' must be a list of one or more unique non-negative integers.")
+    param_error = true
+  }
   if (![params.cellassign_gpu_batch_size, params.cellassign_cpu_batch_size].every{ it -> it instanceof Integer && it > 0 }) {
     log.error("'cellassign_gpu_batch_size' and 'cellassign_cpu_batch_size' must be positive integers.")
     param_error = true
@@ -116,9 +122,9 @@ def check_parameters() {
 }
 
 
-// Run CellAssign with a specific version of the scvi-tools image and a specific random seed
+// Run CellAssign with a specific version of the scvi-tools image, random seed, and minimum number of marker genes
 // This follows `classify_cellassign` in `modules/classify-celltypes.nf`,
-// but the container, seed, and output location depend on the version.
+// but the container, seed, minimum number of marker genes, and output location depend on the version.
 // A GPU is only requested when `use_gpu` is true and the `gpu` profile is used
 // (see the `accelerator` setting in compare_cellassign.config).
 // The published processed AnnData files have normalized counts in `X` and raw counts in `raw.X`,
@@ -127,17 +133,17 @@ def check_parameters() {
 process classify_cellassign_version {
   container { pullthroughContainer(version_container, params.pullthrough_registry) }
   publishDir (
-    path: "${params.cellassign_comparison_outdir}/${version_label}/seed-${seed}/celltype/${meta.library_id}",
+    path: "${params.cellassign_comparison_outdir}/${version_label}/min-markers-${min_markers}/seed-${seed}/celltype/${meta.library_id}",
     mode: 'copy'
   )
   label 'long_running'
   label 'process_gpu'
   // accelerator, cpu, and memory requirements are set in compare_cellassign.config for this process
-  tag "${meta.unique_id}-${version_label}-seed${seed}"
+  tag "${meta.unique_id}-${version_label}-seed${seed}-min${min_markers}"
   input:
-    tuple val(meta), path(processed_h5ad), path(cellassign_reference_file), val(version_label), val(version_container), val(use_gpu), val(seed)
+    tuple val(meta), path(processed_h5ad), path(cellassign_reference_file), val(version_label), val(version_container), val(use_gpu), val(seed), val(min_markers)
   output:
-    tuple val(version_label), val(seed), path(cellassign_dir)
+    tuple val(version_label), val(seed), val(min_markers), path(cellassign_dir)
   script:
     cellassign_dir = "${meta.unique_id}_cellassign"
     // the starting batch size depends on whether a GPU is used, and is halved for each retry to avoid memory issues
@@ -147,6 +153,7 @@ process classify_cellassign_version {
       meta + getVersions() + [
         cellassign_version_label: version_label,
         cellassign_seed: seed,
+        cellassign_min_markers: min_markers,
         cellassign_accelerator: task.accelerator ? 'gpu' : 'cpu',
         scvi_container: version_container,
         cellassign_batch_size: batch_size
@@ -168,6 +175,7 @@ process classify_cellassign_version {
       --output_history "${cellassign_dir}/cellassign_history.tsv" \
       --output_parameters "${cellassign_dir}/cellassign_parameters.tsv" \
       --reference "${cellassign_reference_file}" \
+      --min_markers ${min_markers} \
       --seed ${seed} \
       --threads ${task.cpus} \
       --batch_size ${batch_size}
@@ -181,6 +189,7 @@ process classify_cellassign_version {
       meta + getVersions() + [
         cellassign_version_label: version_label,
         cellassign_seed: seed,
+        cellassign_min_markers: min_markers,
         scvi_container: version_container
       ]
     )
@@ -346,15 +355,19 @@ workflow {
   // channel of random seeds
   seeds_ch = channel.fromList(params.cellassign_seeds)
 
-  // [meta, processed h5ad, cellassign reference file, version label, container image, use gpu, seed]
+  // channel of minimum numbers of marker genes
+  min_markers_ch = channel.fromList(params.cellassign_min_marker_thresholds)
+
+  // [meta, processed h5ad, cellassign reference file, version label, container image, use gpu, seed, min markers]
   cellassign_input_ch = libraries_ch
     .map{ meta, processed_h5ad ->
       [meta, processed_h5ad, file(meta.cellassign_reference_file, checkIfExists: true)]
     }
     .combine(versions_ch)
     .combine(seeds_ch)
+    .combine(min_markers_ch)
 
-  // run CellAssign for every library with every version and seed
+  // run CellAssign for every library with every version, seed, and minimum number of marker genes
   classify_cellassign_version(cellassign_input_ch)
 
   if (params.cellassign_reference_checkpoints_dir) {
@@ -368,22 +381,24 @@ workflow {
       .collect()
     // all versions that were run are compared to the existing results
     comparison_dirs_ch = classify_cellassign_version.out
-      .map{ _version_label, _seed, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, _min_markers, cellassign_dir -> cellassign_dir }
       .collect()
   } else {
     // use one of the versions that was run as the reference, and compare all others to it
-    // only the first seed is used for the reference, so other seeds of the reference version are also compared to it
+    // only the first seed and the first minimum number of marker genes are used for the reference,
+    // so other runs of the reference version are also compared to it
     def reference_seed = params.cellassign_seeds[0]
+    def reference_min_markers = params.cellassign_min_marker_thresholds[0]
     version_results_ch = classify_cellassign_version.out
-      .branch{ version_label, seed, _cellassign_dir ->
-        reference: version_label == reference_label && seed == reference_seed
+      .branch{ version_label, seed, min_markers, _cellassign_dir ->
+        reference: version_label == reference_label && seed == reference_seed && min_markers == reference_min_markers
         comparison: true
       }
     reference_dirs_ch = version_results_ch.reference
-      .map{ _version_label, _seed, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, _min_markers, cellassign_dir -> cellassign_dir }
       .collect()
     comparison_dirs_ch = version_results_ch.comparison
-      .map{ _version_label, _seed, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, _min_markers, cellassign_dir -> cellassign_dir }
       .collect()
   }
 

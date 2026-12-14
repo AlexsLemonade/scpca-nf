@@ -29,6 +29,7 @@ Directories are searched recursively, and fits are matched to the reference fits
 
 The version of each fit in `comparison_dir` is read from `cellassign_version_label` in its `scpca-meta.json` file.
 Fits with no version label are assigned to the `comparison_label` version.
+If a minimum number of marker genes was recorded as `cellassign_min_markers`, it is added to the version label (e.g. `v0.11.0 min5`).
 If a random seed was recorded as `cellassign_seed`, each combination of version label and seed is treated as a separate version,
 and the version label is used to group runs that differ only by seed.
 
@@ -63,6 +64,7 @@ js_cutoff <- params$js_cutoff
 meta_fields <- c(
   "cellassign_version_label",
   "cellassign_seed",
+  "cellassign_min_markers",
   "cellassign_accelerator",
   "project_id",
   "scpca_version",
@@ -280,11 +282,16 @@ if (anyDuplicated(ref_fits$fit_id)) {
   stop("Duplicate fit ids found in ", params$reference_dir)
 }
 
-# each combination of version label and seed is a separate version,
-# with the version label as the group for runs that only differ by seed
+# each combination of version label, minimum number of marker genes, and seed is a separate version,
+# with the version label and minimum number of marker genes as the group for runs that only differ by seed
 comp_fits <- find_fits(params$comparison_dir) |>
   dplyr::mutate(
     version_group = dplyr::coalesce(cellassign_version_label, params$comparison_label),
+    version_group = ifelse(
+      is.na(cellassign_min_markers),
+      version_group,
+      paste0(version_group, " min", cellassign_min_markers)
+    ),
     version = ifelse(
       is.na(cellassign_seed),
       version_group,
@@ -465,6 +472,7 @@ dplyr::bind_rows(
     scvi_container,
     cellassign_accelerator,
     cellassign_batch_size,
+    cellassign_min_markers,
     name = "fits"
   ) |>
   knitr::kable()
@@ -641,7 +649,7 @@ pair_df <- dplyr::inner_join(
 
 Each tile shows the fraction of all cells that were assigned the same cell type in the two runs.
 
-```{r, fig.height = 7}
+```{r, fig.width = max(8, 0.4 * length(run_levels)), fig.height = max(7, 0.4 * length(run_levels))}
 ggplot(pair_df) +
   aes(x = run_1, y = run_2, fill = label_agreement) +
   geom_tile() +
