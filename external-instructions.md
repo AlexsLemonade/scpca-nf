@@ -402,6 +402,9 @@ The Data Lab compiled each reference by combining marker gene lists from organ-s
 The specific organs used to compile each reference are listed in [`celltype-reference-metadata.tsv`](references/celltype-reference-metadata.tsv).
 For example, the reference `blood-compartment` includes cell types categorized in `PanglaoDB` with the organ names `Blood`, `Bone`, and `Immune system`.
 
+By default, cell types with fewer than 5 marker genes present in a library are not used when running `CellAssign`.
+This minimum can be changed with the `cellassign_min_markers` parameter; use `--cellassign_min_markers 0` to include all cell types in the reference.
+
 ### Preparing the project cell type metadata file
 
 All libraries within a given project will use the same reference dataset for each of `SingleR` and `CellAssign`, respectively.

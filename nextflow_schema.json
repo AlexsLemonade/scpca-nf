@@ -502,6 +502,13 @@
           "description": "SingleR label name",
           "help_text": "Label name for `SingleR` references, used in `build-celltype-ref.nf`."
         },
+        "cellassign_min_markers": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 0,
+          "description": "Minimum number of marker genes for a cell type to be used by CellAssign",
+          "help_text": "Cell types in the `CellAssign` reference with fewer than this number of marker genes present in a library are not used for annotation. Use 0 to keep all cell types."
+        },
         "infercnv_min_reference_cells": {
           "type": "integer",
           "default": 100,

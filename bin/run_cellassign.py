@@ -9,6 +9,7 @@ import argparse
 import gc
 import os
 import re
+import sys
 
 import anndata as adata
 import numpy as np
@@ -62,6 +63,18 @@ parser.add_argument(
     type=int,
     help="Batch size to use when training the CellAssign model",
 )
+parser.add_argument(
+    "-m",
+    "--min_markers",
+    dest="min_markers",
+    default=5,
+    type=int,
+    help=(
+        "Minimum number of marker genes a cell type must have to be included in the model."
+        " Only marker genes that are present in the AnnData object are counted."
+        " The `other` cell type is always retained."
+    ),
+)
 
 args = parser.parse_args()
 
@@ -107,6 +120,42 @@ if not shared_genes:
         "--reference does not include any genes found in the provided --anndata_file."
     )
 
+# only run CellAssign if enough cells
+# this comes before filtering the reference, since no model is run and the marker gene minimum does not apply
+if annotated_adata.n_obs < 30:
+    # make a predictions file that just has the barcode column
+    barcodes_column = annotated_adata.obs_names.to_list()
+    predictions = pd.DataFrame(barcodes_column, columns=["barcode"])
+    predictions.to_csv(args.output_predictions, sep="\t", index=False)
+    sys.exit(0)
+
+# subset the reference to shared genes, so marker counts reflect the genes used by the model
+ref_matrix = ref_matrix.loc[shared_genes]
+
+# remove cell types with too few marker genes, always keeping the `other` cell type
+marker_counts = ref_matrix.sum(axis=0)
+removed_celltypes = [
+    celltype
+    for celltype, n_markers in marker_counts.items()
+    if n_markers < args.min_markers and celltype != "other"
+]
+
+if removed_celltypes:
+    print(
+        f"Removing {len(removed_celltypes)} cell type(s) with fewer than"
+        f" {args.min_markers} marker genes: {', '.join(removed_celltypes)}"
+    )
+    ref_matrix = ref_matrix.drop(columns=removed_celltypes)
+    # remove genes that are no longer markers for any of the remaining cell types
+    ref_matrix = ref_matrix.loc[ref_matrix.sum(axis=1) > 0]
+    shared_genes = sorted(set(ref_matrix.index))
+
+# check that there are still cell types with marker genes
+if not (ref_matrix.columns != "other").any():
+    raise ValueError(
+        f"--reference does not include any cell types with at least {args.min_markers} marker genes."
+    )
+
 # create a new anndata object with only shared genes and minimal info
 subset_adata = adata.AnnData(
     X=annotated_adata[:, shared_genes].X.tocsr(),
@@ -124,20 +173,13 @@ subset_adata.obs["size_factor"] = lib_size / np.mean(lib_size)
 del annotated_adata
 gc.collect()
 
-# only run CellAssign if enough cells
-if subset_adata.n_obs < 30:
-    # make a predictions file that just has the barcode column
-    barcodes_column = subset_adata.obs_names.to_list()
-    predictions = pd.DataFrame(barcodes_column, columns=["barcode"])
-else:
-    # train and assign cell types
-    scvi.external.CellAssign.setup_anndata(subset_adata, size_factor_key="size_factor")
-    model = CellAssign(subset_adata, ref_matrix)
-    # smaller than default batch to preserve memory
-    model.train(accelerator="auto", devices="auto", batch_size=args.batch_size)
-    predictions = model.predict()
-    predictions["barcode"] = subset_adata.obs_names
-
+# train and assign cell types
+scvi.external.CellAssign.setup_anndata(subset_adata, size_factor_key="size_factor")
+model = CellAssign(subset_adata, ref_matrix)
+# smaller than default batch to preserve memory
+model.train(accelerator="auto", devices="auto", batch_size=args.batch_size)
+predictions = model.predict()
+predictions["barcode"] = subset_adata.obs_names
 
 # write out predictions as tsv
 predictions.to_csv(args.output_predictions, sep="\t", index=False)
