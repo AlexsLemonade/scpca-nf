@@ -9,6 +9,7 @@ import argparse
 import gc
 import os
 import re
+import sys
 
 import anndata as adata
 import numpy as np
@@ -119,6 +120,15 @@ if not shared_genes:
         "--reference does not include any genes found in the provided --anndata_file."
     )
 
+# only run CellAssign if enough cells
+# this comes before filtering the reference, since no model is run and the marker gene minimum does not apply
+if annotated_adata.n_obs < 30:
+    # make a predictions file that just has the barcode column
+    barcodes_column = annotated_adata.obs_names.to_list()
+    predictions = pd.DataFrame(barcodes_column, columns=["barcode"])
+    predictions.to_csv(args.output_predictions, sep="\t", index=False)
+    sys.exit(0)
+
 # subset the reference to shared genes, so marker counts reflect the genes used by the model
 ref_matrix = ref_matrix.loc[shared_genes]
 
@@ -163,20 +173,13 @@ subset_adata.obs["size_factor"] = lib_size / np.mean(lib_size)
 del annotated_adata
 gc.collect()
 
-# only run CellAssign if enough cells
-if subset_adata.n_obs < 30:
-    # make a predictions file that just has the barcode column
-    barcodes_column = subset_adata.obs_names.to_list()
-    predictions = pd.DataFrame(barcodes_column, columns=["barcode"])
-else:
-    # train and assign cell types
-    scvi.external.CellAssign.setup_anndata(subset_adata, size_factor_key="size_factor")
-    model = CellAssign(subset_adata, ref_matrix)
-    # smaller than default batch to preserve memory
-    model.train(accelerator="auto", devices="auto", batch_size=args.batch_size)
-    predictions = model.predict()
-    predictions["barcode"] = subset_adata.obs_names
-
+# train and assign cell types
+scvi.external.CellAssign.setup_anndata(subset_adata, size_factor_key="size_factor")
+model = CellAssign(subset_adata, ref_matrix)
+# smaller than default batch to preserve memory
+model.train(accelerator="auto", devices="auto", batch_size=args.batch_size)
+predictions = model.predict()
+predictions["barcode"] = subset_adata.obs_names
 
 # write out predictions as tsv
 predictions.to_csv(args.output_predictions, sep="\t", index=False)
