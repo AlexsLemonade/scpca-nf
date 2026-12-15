@@ -7,6 +7,7 @@
 
 import argparse
 import gc
+import json
 import os
 import re
 import sys
@@ -31,6 +32,15 @@ parser.add_argument(
     dest="output_predictions",
     required=True,
     help="Path to file to save the predictions, should end in tsv",
+)
+parser.add_argument(
+    "--output_summary",
+    dest="output_summary",
+    default=None,
+    help=(
+        "Optional path to file to save a summary of model training as json, including the number of epochs used."
+        " This file is only created if a CellAssign model is trained."
+    ),
 )
 parser.add_argument(
     "-r",
@@ -113,6 +123,10 @@ if not os.path.exists(args.reference):
 # make sure output file path is tsv file
 if not args.output_predictions.casefold().endswith(".tsv"):
     raise ValueError("--output_predictions must provide a file path ending in tsv")
+
+# make sure summary file path is json file, if provided
+if args.output_summary and not args.output_summary.casefold().endswith(".json"):
+    raise ValueError("--output_summary must provide a file path ending in json")
 
 # read in references as marker gene tables
 ref_matrix = pd.read_csv(args.reference, sep="\t", index_col="ensembl_id")
@@ -197,6 +211,33 @@ model.train(
 )
 predictions = model.predict()
 predictions["barcode"] = subset_adata.obs_names
+
+# write out a summary of model training as json
+if args.output_summary:
+    trainer = model.trainer
+    # validation ELBO for each epoch; this is the metric monitored for early stopping
+    elbo_validation = model.history["elbo_validation"]["elbo_validation"].astype(float)
+    # the early stopping reason is only set if training stopped before reaching max_epochs
+    early_stopping_reason = trainer.early_stopping_callback.early_stopping_reason
+    training_summary = {
+        # CellAssign is part of scvi-tools, so this is the version of CellAssign that was used
+        "scvi_version": scvi.__version__,
+        "accelerator": type(trainer.accelerator).__name__,
+        "batch_size": args.batch_size,
+        "n_cells": subset_adata.n_obs,
+        "n_genes": subset_adata.n_vars,
+        "n_train": len(model.train_indices),
+        "n_validation": len(model.validation_indices),
+        "removed_celltypes": removed_celltypes,
+        "epochs": trainer.current_epoch,
+        "max_epochs": args.max_epochs,
+        "stopped_early": early_stopping_reason is not None,
+        "elbo_validation_final": float(elbo_validation.iloc[-1]),
+        "elbo_validation_best": float(elbo_validation.min()),
+    }
+    with open(args.output_summary, "w") as f:
+        json.dump(training_summary, f, indent=2)
+        f.write("\n")
 
 # write out predictions as tsv
 predictions.to_csv(args.output_predictions, sep="\t", index=False)
