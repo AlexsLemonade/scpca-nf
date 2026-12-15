@@ -75,6 +75,17 @@ parser.add_argument(
         " The `other` cell type is always retained."
     ),
 )
+parser.add_argument(
+    "-e",
+    "--max_epochs",
+    dest="max_epochs",
+    default=400,
+    type=int,
+    help=(
+        "Maximum number of epochs to use when training the CellAssign model."
+        " Training stops earlier if the validation loss stops improving."
+    ),
+)
 
 args = parser.parse_args()
 
@@ -177,7 +188,13 @@ gc.collect()
 scvi.external.CellAssign.setup_anndata(subset_adata, size_factor_key="size_factor")
 model = CellAssign(subset_adata, ref_matrix)
 # smaller than default batch to preserve memory
-model.train(accelerator="auto", devices="auto", batch_size=args.batch_size)
+# early stopping is on by default, so max_epochs is only reached if the model has not converged
+model.train(
+    accelerator="auto",
+    devices="auto",
+    batch_size=args.batch_size,
+    max_epochs=args.max_epochs,
+)
 predictions = model.predict()
 predictions["barcode"] = subset_adata.obs_names
 
