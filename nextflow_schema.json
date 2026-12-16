@@ -509,6 +509,13 @@
           "description": "Minimum number of marker genes for a cell type to be used by CellAssign",
           "help_text": "Cell types in the `CellAssign` reference with fewer than this number of marker genes present in a library are not used for annotation. Use 0 to keep all cell types."
         },
+        "cellassign_max_epochs": {
+          "type": "integer",
+          "default": 400,
+          "minimum": 1,
+          "description": "Maximum number of training epochs for CellAssign",
+          "help_text": "Maximum number of epochs used to train the `CellAssign` model for each library. Training stops earlier if the model converges, so increasing this value only affects libraries that have not converged by this number of epochs."
+        },
         "infercnv_min_reference_cells": {
           "type": "integer",
           "default": 100,
