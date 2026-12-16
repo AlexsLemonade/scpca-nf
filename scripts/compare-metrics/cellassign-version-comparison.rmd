@@ -33,8 +33,9 @@ If a minimum number of marker genes was recorded as `cellassign_min_markers`, it
 If a random seed was recorded as `cellassign_seed`, each combination of version label and seed is treated as a separate version,
 and the version label is used to group runs that differ only by seed.
 
-If `cellassign_history.tsv` and `cellassign_parameters.tsv` files are present in the same directories as the comparison fits,
-the training history and the cell type proportions before and after training are also summarized.
+If `cellassign_training.json` files are present in the same directories as the comparison fits, the training of each fit is also summarized.
+The validation loss for each epoch and the cell type proportions before and after training are only included
+if the summaries were created with the `--verbose_summary` option of `run_cellassign.py`.
 Use absolute paths, as relative paths are interpreted relative to this notebook's directory.
 
 The functions for evaluating pairs of fits are the same as in `cellassign-evaluation.rmd`.
@@ -248,16 +249,25 @@ compare_fits <- function(ref_file, comp_file) {
   return(list(info = info, cells = cells))
 }
 
-# read an optional table saved in the same directory as the predictions file of each fit
-# returns a data frame of all tables with the version and fit id added,
-# which has no rows if none of the fits have the table
-read_fit_tables <- function(fits, file_name) {
+# read the optional training summary saved in the same directory as the predictions file of each fit
+# returns a data frame with one row for each fit that has a summary,
+# with the contents of the summary file as a list in the `summary` column
+read_training_summaries <- function(fits) {
   fits |>
-    dplyr::mutate(table_file = file.path(dirname(file), file_name)) |>
-    dplyr::filter(file.exists(table_file), file.size(table_file) > 0) |>
-    dplyr::select(version, version_group, fit_id, table_file) |>
-    purrr::pmap(\(version, version_group, fit_id, table_file) {
-      readr::read_tsv(table_file, show_col_types = FALSE) |>
+    dplyr::mutate(summary_file = file.path(dirname(file), "cellassign_training.json")) |>
+    dplyr::filter(file.exists(summary_file), file.size(summary_file) > 0) |>
+    dplyr::select(version, version_group, fit_id, summary_file) |>
+    dplyr::mutate(summary = purrr::map(summary_file, jsonlite::fromJSON))
+}
+
+# make a table from the training summary of each fit
+# `table_function` takes the contents of one summary and returns a data frame, which can have no rows
+# returns a data frame of all tables with the version and fit id added
+make_summary_tables <- function(summaries, table_function) {
+  summaries |>
+    dplyr::select(version, version_group, fit_id, summary) |>
+    purrr::pmap(\(version, version_group, fit_id, summary) {
+      table_function(summary) |>
         dplyr::mutate(
           version = version,
           version_group = version_group,
@@ -730,58 +740,70 @@ other_df |>
 
 ```{r}
 #| include: false
-# training history and cell type proportions, if they were saved
-history_df <- read_fit_tables(comp_fits, "cellassign_history.tsv")
-theta_df <- read_fit_tables(comp_fits, "cellassign_parameters.tsv")
+# training summaries, if they were saved
+training_df <- read_training_summaries(comp_fits)
+
+# number of epochs and validation loss for each fit
+# values that are missing from a summary are NA
+epoch_df <- training_df |>
+  dplyr::mutate(
+    epochs = purrr::map_int(summary, "epochs", .default = NA_integer_),
+    epoch_limit = purrr::map_int(summary, "max_epochs", .default = NA_integer_),
+    stopped_early = purrr::map_lgl(summary, "stopped_early", .default = NA),
+    final_elbo_validation = purrr::map_dbl(summary, "elbo_validation_final", .default = NA_real_),
+    min_elbo_validation = purrr::map_dbl(summary, "elbo_validation_best", .default = NA_real_)
+  ) |>
+  dplyr::select(-summary_file, -summary)
+
+# validation loss for each epoch of each fit
+validation_df <- make_summary_tables(training_df, \(summary) {
+  tibble::tibble(value = as.numeric(summary$elbo_validation)) |>
+    dplyr::mutate(epoch = dplyr::row_number())
+})
+
+# cell type proportions before and after training for each fit
+theta_df <- make_summary_tables(training_df, \(summary) {
+  tibble::tibble(
+    celltype = as.character(summary$theta$celltype),
+    initial_theta = as.numeric(summary$theta$initial),
+    final_theta = as.numeric(summary$theta$final)
+  )
+})
 ```
 
-```{r, eval = nrow(history_df) > 0}
+```{r, eval = nrow(training_df) > 0}
 knitr::asis_output(
   "
 ## Training history
 
 The validation loss (`elbo_validation`) is recorded once per epoch, and training stops early if it does not improve for 15 epochs.
 
-- `fits`: the number of fits with a training history.
+- `fits`: the number of fits with a training summary.
 - `median_epochs`, `min_epochs`, and `max_epochs`: the number of epochs that were run.
-- `fits_at_max_epochs`: the number of fits that ran for the maximum number of epochs without stopping early.
+- `fits_at_max_epochs`: the number of fits that did not stop early, so they ran for the maximum number of epochs allowed.
 "
 )
 ```
 
-```{r, eval = nrow(history_df) > 0}
-validation_df <- history_df |>
-  dplyr::filter(metric == "elbo_validation") |>
-  dplyr::arrange(version, fit_id, index) |>
-  dplyr::mutate(epoch = dplyr::row_number(), .by = c(version, fit_id))
-
-epoch_df <- validation_df |>
-  dplyr::summarize(
-    epochs = dplyr::n(),
-    final_elbo_validation = dplyr::last(value),
-    min_elbo_validation = min(value, na.rm = TRUE),
-    .by = c(version, version_group, fit_id)
-  )
-
+```{r, eval = nrow(training_df) > 0}
 epoch_df |>
   dplyr::summarize(
     fits = dplyr::n(),
     median_epochs = median(epochs),
     min_epochs = min(epochs),
     max_epochs = max(epochs),
-    # 400 is the default maximum number of epochs for CellAssign training
-    fits_at_max_epochs = sum(epochs >= 400),
+    fits_at_max_epochs = sum(!stopped_early),
     .by = version
   ) |>
   dplyr::arrange(version) |>
   knitr::kable()
 ```
 
-```{r, eval = nrow(history_df) > 0}
+```{r, eval = nrow(validation_df) > 0}
 knitr::asis_output("Each panel is a library and each line is one run.\n")
 ```
 
-```{r, eval = nrow(history_df) > 0, fig.height = 12}
+```{r, eval = nrow(validation_df) > 0, fig.height = 12}
 ggplot(validation_df) +
   aes(x = epoch, y = value, color = version_group, group = version) +
   geom_line(alpha = 0.7) +
@@ -790,11 +812,11 @@ ggplot(validation_df) +
   theme(legend.position = "bottom")
 ```
 
-```{r, eval = nrow(history_df) > 0}
-knitr::asis_output("The table below has the number of epochs and the final and minimum validation loss for each fit.\n")
+```{r, eval = nrow(training_df) > 0}
+knitr::asis_output("The table below has the number of epochs that were run (`epochs`) and allowed (`epoch_limit`), whether training stopped early, and the final and minimum validation loss for each fit.\n")
 ```
 
-```{r, eval = nrow(history_df) > 0}
+```{r, eval = nrow(training_df) > 0}
 epoch_df |>
   dplyr::select(-version_group) |>
   round_doubles() |>

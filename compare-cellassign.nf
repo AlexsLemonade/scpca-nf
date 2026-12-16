@@ -172,8 +172,8 @@ process classify_cellassign_version {
     run_cellassign.py \
       --anndata_file "processed_counts.h5ad" \
       --output_predictions "${cellassign_dir}/cellassign_predictions.tsv" \
-      --output_history "${cellassign_dir}/cellassign_history.tsv" \
-      --output_parameters "${cellassign_dir}/cellassign_parameters.tsv" \
+      --output_summary "${cellassign_dir}/cellassign_training.json" \
+      --verbose_summary \
       --reference "${cellassign_reference_file}" \
       --min_markers ${min_markers} \
       --seed ${seed} \
