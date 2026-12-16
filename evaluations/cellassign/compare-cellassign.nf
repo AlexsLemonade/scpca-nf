@@ -5,8 +5,10 @@ nextflow.enable.dsl=2
 //
 // For each selected library, the published `_processed_rna.h5ad` file is used as input.
 // CellAssign is run with `bin/run_cellassign.py` once for each image in `params.cellassign_versions`,
-// each random seed in `params.cellassign_seeds`, and each minimum number of marker genes in `params.cellassign_min_marker_thresholds`,
-// and a single report comparing all versions to the reference is created with
+// each random seed in `params.cellassign_seeds`, each minimum number of marker genes in `params.cellassign_min_marker_thresholds`,
+// and each maximum number of training epochs in `params.cellassign_max_epoch_limits`.
+// Versions that run on a GPU are also run with each of the limits in `params.cellassign_gpu_max_epoch_limits`.
+// A single report comparing all versions to the reference is created with
 // `cellassign-version-comparison.rmd`, which is in the same directory as this file.
 // The reference is either the existing CellAssign results from a previous scpca-nf run
 // (`params.cellassign_reference_checkpoints_dir`) or one of the versions that was run.
@@ -28,7 +30,7 @@ nextflow.enable.dsl=2
 // By default, input files and the reference CellAssign results are read from the production results bucket.
 // No files are written to `params.outdir`; all output goes to `params.cellassign_comparison_outdir`:
 //
-//   <cellassign_comparison_outdir>/<version label>/min-markers-<min markers>/seed-<seed>/celltype/<library_id>/<unique_id>_cellassign/
+//   <cellassign_comparison_outdir>/<version label>/min-markers-<min markers>/max-epochs-<max epochs>/seed-<seed>/celltype/<library_id>/<unique_id>_cellassign/
 //   <cellassign_comparison_outdir>/reports/
 
 include { getVersions; makeJson; parseNA; pullthroughContainer } from '../../lib/utils.nf'
@@ -95,6 +97,16 @@ def check_parameters() {
     log.error("'cellassign_min_marker_thresholds' must be a list of one or more unique non-negative integers.")
     param_error = true
   }
+  def epoch_limits = params.cellassign_max_epoch_limits
+  if (!(epoch_limits instanceof List) || epoch_limits.isEmpty() || !epoch_limits.every{ it -> it instanceof Integer && it > 0 } || epoch_limits.unique(false).size() != epoch_limits.size()) {
+    log.error("'cellassign_max_epoch_limits' must be a list of one or more unique positive integers.")
+    param_error = true
+  }
+  def gpu_epoch_limits = params.cellassign_gpu_max_epoch_limits
+  if (!(gpu_epoch_limits instanceof List) || !gpu_epoch_limits.every{ it -> it instanceof Integer && it > 0 } || gpu_epoch_limits.unique(false).size() != gpu_epoch_limits.size()) {
+    log.error("'cellassign_gpu_max_epoch_limits' must be a list of unique positive integers, which can be empty.")
+    param_error = true
+  }
   if (![params.cellassign_gpu_batch_size, params.cellassign_cpu_batch_size].every{ it -> it instanceof Integer && it > 0 }) {
     log.error("'cellassign_gpu_batch_size' and 'cellassign_cpu_batch_size' must be positive integers.")
     param_error = true
@@ -127,9 +139,10 @@ def check_parameters() {
 }
 
 
-// Run CellAssign with a specific version of the scvi-tools image, random seed, and minimum number of marker genes
+// Run CellAssign with a specific version of the scvi-tools image, random seed, minimum number of marker genes,
+// and maximum number of training epochs
 // This follows `classify_cellassign` in `modules/classify-celltypes.nf`,
-// but the container, seed, minimum number of marker genes, and output location depend on the version.
+// but the container, seed, minimum number of marker genes, maximum number of epochs, and output location depend on the version.
 // A GPU is only requested when `use_gpu` is true and the `gpu` profile is used
 // (see the `accelerator` setting in compare_cellassign.config).
 // The published processed AnnData files have normalized counts in `X` and raw counts in `raw.X`,
@@ -138,17 +151,17 @@ def check_parameters() {
 process classify_cellassign_version {
   container { pullthroughContainer(version_container, params.pullthrough_registry) }
   publishDir (
-    path: "${params.cellassign_comparison_outdir}/${version_label}/min-markers-${min_markers}/seed-${seed}/celltype/${meta.library_id}",
+    path: "${params.cellassign_comparison_outdir}/${version_label}/min-markers-${min_markers}/max-epochs-${max_epochs}/seed-${seed}/celltype/${meta.library_id}",
     mode: 'copy'
   )
   label 'long_running'
   label 'process_gpu'
   // accelerator, cpu, and memory requirements are set in compare_cellassign.config for this process
-  tag "${meta.unique_id}-${version_label}-seed${seed}-min${min_markers}"
+  tag "${meta.unique_id}-${version_label}-seed${seed}-min${min_markers}-epochs${max_epochs}"
   input:
-    tuple val(meta), path(processed_h5ad), path(cellassign_reference_file), val(version_label), val(version_container), val(use_gpu), val(seed), val(min_markers)
+    tuple val(meta), path(processed_h5ad), path(cellassign_reference_file), val(version_label), val(version_container), val(use_gpu), val(seed), val(min_markers), val(max_epochs)
   output:
-    tuple val(version_label), val(seed), val(min_markers), path(cellassign_dir)
+    tuple val(version_label), val(seed), val(min_markers), val(max_epochs), path(cellassign_dir)
   script:
     cellassign_dir = "${meta.unique_id}_cellassign"
     // the starting batch size depends on whether a GPU is used, and is halved for each retry to avoid memory issues
@@ -159,6 +172,7 @@ process classify_cellassign_version {
         cellassign_version_label: version_label,
         cellassign_seed: seed,
         cellassign_min_markers: min_markers,
+        cellassign_max_epochs: max_epochs,
         cellassign_accelerator: task.accelerator ? 'gpu' : 'cpu',
         scvi_container: version_container,
         cellassign_batch_size: batch_size
@@ -181,6 +195,7 @@ process classify_cellassign_version {
       --verbose_summary \
       --reference "${cellassign_reference_file}" \
       --min_markers ${min_markers} \
+      --max_epochs ${max_epochs} \
       --seed ${seed} \
       --threads ${task.cpus} \
       --batch_size ${batch_size}
@@ -195,6 +210,7 @@ process classify_cellassign_version {
         cellassign_version_label: version_label,
         cellassign_seed: seed,
         cellassign_min_markers: min_markers,
+        cellassign_max_epochs: max_epochs,
         scvi_container: version_container
       ]
     )
@@ -363,7 +379,14 @@ workflow {
   // channel of minimum numbers of marker genes
   min_markers_ch = channel.fromList(params.cellassign_min_marker_thresholds)
 
-  // [meta, processed h5ad, cellassign reference file, version label, container image, use gpu, seed, min markers]
+  // maximum numbers of training epochs
+  // the additional limits are only used for versions that will run on a GPU, which requires the `gpu` profile
+  // (see the `accelerator` setting in compare_cellassign.config)
+  def epoch_limits = params.cellassign_max_epoch_limits
+  def gpu_epoch_limits = (epoch_limits + params.cellassign_gpu_max_epoch_limits).unique()
+  def gpu_profile = workflow.profile.contains('gpu')
+
+  // [meta, processed h5ad, cellassign reference file, version label, container image, use gpu, seed, min markers, max epochs]
   cellassign_input_ch = libraries_ch
     .map{ meta, processed_h5ad ->
       [meta, processed_h5ad, file(meta.cellassign_reference_file, checkIfExists: true)]
@@ -371,8 +394,15 @@ workflow {
     .combine(versions_ch)
     .combine(seeds_ch)
     .combine(min_markers_ch)
+    // add one entry for each maximum number of epochs
+    .flatMap{ meta, processed_h5ad, reference_file, version_label, version_container, use_gpu, seed, min_markers ->
+      def version_epoch_limits = use_gpu && gpu_profile ? gpu_epoch_limits : epoch_limits
+      version_epoch_limits.collect{ max_epochs ->
+        [meta, processed_h5ad, reference_file, version_label, version_container, use_gpu, seed, min_markers, max_epochs]
+      }
+    }
 
-  // run CellAssign for every library with every version, seed, and minimum number of marker genes
+  // run CellAssign for every library with every version, seed, minimum number of marker genes, and maximum number of epochs
   classify_cellassign_version(cellassign_input_ch)
 
   if (params.cellassign_reference_checkpoints_dir) {
@@ -386,24 +416,25 @@ workflow {
       .collect()
     // all versions that were run are compared to the existing results
     comparison_dirs_ch = classify_cellassign_version.out
-      .map{ _version_label, _seed, _min_markers, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, _min_markers, _max_epochs, cellassign_dir -> cellassign_dir }
       .collect()
   } else {
     // use one of the versions that was run as the reference, and compare all others to it
-    // only the first seed and the first minimum number of marker genes are used for the reference,
+    // only the first seed, minimum number of marker genes, and maximum number of epochs are used for the reference,
     // so other runs of the reference version are also compared to it
     def reference_seed = params.cellassign_seeds[0]
     def reference_min_markers = params.cellassign_min_marker_thresholds[0]
+    def reference_max_epochs = epoch_limits[0]
     version_results_ch = classify_cellassign_version.out
-      .branch{ version_label, seed, min_markers, _cellassign_dir ->
-        reference: version_label == reference_label && seed == reference_seed && min_markers == reference_min_markers
+      .branch{ version_label, seed, min_markers, max_epochs, _cellassign_dir ->
+        reference: version_label == reference_label && seed == reference_seed && min_markers == reference_min_markers && max_epochs == reference_max_epochs
         comparison: true
       }
     reference_dirs_ch = version_results_ch.reference
-      .map{ _version_label, _seed, _min_markers, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, _min_markers, _max_epochs, cellassign_dir -> cellassign_dir }
       .collect()
     comparison_dirs_ch = version_results_ch.comparison
-      .map{ _version_label, _seed, _min_markers, cellassign_dir -> cellassign_dir }
+      .map{ _version_label, _seed, _min_markers, _max_epochs, cellassign_dir -> cellassign_dir }
       .collect()
   }
 

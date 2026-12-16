@@ -30,10 +30,12 @@ Directories are searched recursively, and fits are matched to the reference fits
 The version of each fit in `comparison_dir` is read from `cellassign_version_label` in its `scpca-meta.json` file.
 Fits with no version label are assigned to the `comparison_label` version.
 If a minimum number of marker genes was recorded as `cellassign_min_markers`, it is added to the version label (e.g. `v0.11.0 min5`).
+If a maximum number of training epochs was recorded as `cellassign_max_epochs`, it is also added to the version label (e.g. `v0.11.0 min5 epochs1000`).
 If a random seed was recorded as `cellassign_seed`, each combination of version label and seed is treated as a separate version,
 and the version label is used to group runs that differ only by seed.
 
-If `cellassign_training.json` files are present in the same directories as the comparison fits, the training of each fit is also summarized.
+If `cellassign_training.json` files are present in the same directories as the comparison fits, the training of each fit is also summarized,
+including whether each fit converged before the maximum number of epochs.
 The validation loss for each epoch and the cell type proportions before and after training are only included
 if the summaries were created with the `--verbose_summary` option of `run_cellassign.py`.
 Use absolute paths, as relative paths are interpreted relative to this notebook's directory.
@@ -64,6 +66,7 @@ meta_fields <- c(
   "cellassign_version_label",
   "cellassign_seed",
   "cellassign_min_markers",
+  "cellassign_max_epochs",
   "cellassign_accelerator",
   "project_id",
   "scpca_version",
@@ -290,8 +293,8 @@ if (anyDuplicated(ref_fits$fit_id)) {
   stop("Duplicate fit ids found in ", params$reference_dir)
 }
 
-# each combination of version label, minimum number of marker genes, and seed is a separate version,
-# with the version label and minimum number of marker genes as the group for runs that only differ by seed
+# each combination of version label, minimum number of marker genes, maximum number of epochs, and seed is a separate version,
+# with the version label, minimum number of marker genes, and maximum number of epochs as the group for runs that only differ by seed
 comp_fits <- find_fits(params$comparison_dir) |>
   dplyr::mutate(
     version_group = dplyr::coalesce(cellassign_version_label, params$comparison_label),
@@ -299,6 +302,11 @@ comp_fits <- find_fits(params$comparison_dir) |>
       is.na(cellassign_min_markers),
       version_group,
       paste0(version_group, " min", cellassign_min_markers)
+    ),
+    version_group = ifelse(
+      is.na(cellassign_max_epochs),
+      version_group,
+      paste0(version_group, " epochs", cellassign_max_epochs)
     ),
     version = ifelse(
       is.na(cellassign_seed),
@@ -481,6 +489,7 @@ dplyr::bind_rows(
     cellassign_accelerator,
     cellassign_batch_size,
     cellassign_min_markers,
+    cellassign_max_epochs,
     name = "fits"
   ) |>
   knitr::kable()
@@ -749,7 +758,14 @@ epoch_df <- training_df |>
     epoch_limit = purrr::map_int(summary, "max_epochs", .default = NA_integer_),
     stopped_early = purrr::map_lgl(summary, "stopped_early", .default = NA),
     final_elbo_validation = purrr::map_dbl(summary, "elbo_validation_final", .default = NA_real_),
-    min_elbo_validation = purrr::map_dbl(summary, "elbo_validation_best", .default = NA_real_)
+    min_elbo_validation = purrr::map_dbl(summary, "elbo_validation_best", .default = NA_real_),
+    # training also stops early if the validation loss is not finite, which is not convergence
+    training_status = dplyr::case_when(
+      is.na(stopped_early) ~ NA_character_,
+      !stopped_early ~ "reached epoch limit",
+      is.na(final_elbo_validation) ~ "stopped with non-finite loss",
+      .default = "converged"
+    )
   ) |>
   dplyr::select(-summary_file, -summary)
 
@@ -758,6 +774,26 @@ validation_df <- make_summary_tables(training_df, \(summary) {
   tibble::tibble(value = as.numeric(summary$elbo_validation)) |>
     dplyr::mutate(epoch = dplyr::row_number())
 })
+
+# the epoch with the lowest validation loss and the change in validation loss at the end of training for each fit
+# these are NA for fits where the validation loss for each epoch was not saved
+late_training_df <- tibble::tibble(
+  version = character(),
+  fit_id = character(),
+  best_epoch = integer(),
+  late_loss_change = numeric()
+)
+if (nrow(validation_df) > 0) {
+  late_training_df <- validation_df |>
+    dplyr::filter(!is.na(value)) |>
+    dplyr::summarize(
+      best_epoch = epoch[which.min(value)],
+      # mean change per epoch over the last 15 epochs, which is the number of epochs used for early stopping
+      late_loss_change = if (dplyr::n() > 15) (dplyr::last(value) - dplyr::nth(value, -16)) / 15 else NA_real_,
+      .by = c(version, fit_id)
+    )
+}
+epoch_df <- dplyr::left_join(epoch_df, late_training_df, by = c("version", "fit_id"))
 
 # cell type proportions before and after training for each fit
 theta_df <- make_summary_tables(training_df, \(summary) {
@@ -776,9 +812,18 @@ knitr::asis_output(
 
 The validation loss (`elbo_validation`) is recorded once per epoch, and training stops early if it does not improve for 15 epochs.
 
+### Convergence
+
+A fit is counted as converged if training stopped early with a finite validation loss.
+Fits that ran for the maximum number of epochs allowed did not converge within that limit.
+Each row of this table is one version, with all libraries and seeds combined.
+
+- `epoch_limit`: the maximum number of epochs allowed.
 - `fits`: the number of fits with a training summary.
+- `converged`: the number of fits that converged.
+- `reached_limit`: the number of fits that ran for the maximum number of epochs allowed.
+- `nonfinite_loss`: the number of fits that stopped early because the validation loss was not finite.
 - `median_epochs`, `min_epochs`, and `max_epochs`: the number of epochs that were run.
-- `fits_at_max_epochs`: the number of fits that did not stop early, so they ran for the maximum number of epochs allowed.
 "
 )
 ```
@@ -787,14 +832,34 @@ The validation loss (`elbo_validation`) is recorded once per epoch, and training
 epoch_df |>
   dplyr::summarize(
     fits = dplyr::n(),
+    converged = sum(training_status == "converged", na.rm = TRUE),
+    reached_limit = sum(training_status == "reached epoch limit", na.rm = TRUE),
+    nonfinite_loss = sum(training_status == "stopped with non-finite loss", na.rm = TRUE),
     median_epochs = median(epochs),
     min_epochs = min(epochs),
     max_epochs = max(epochs),
-    fits_at_max_epochs = sum(!stopped_early),
-    .by = version
+    .by = c(version_group, epoch_limit)
   ) |>
-  dplyr::arrange(version) |>
+  dplyr::arrange(version_group) |>
+  dplyr::rename(version = version_group) |>
   knitr::kable()
+```
+
+```{r, eval = nrow(training_df) > 0}
+knitr::asis_output("Each point is one fit, with the number of epochs that were run.\n")
+```
+
+```{r, eval = nrow(training_df) > 0, fig.height = max(4, 0.3 * dplyr::n_distinct(epoch_df$version_group))}
+ggplot(epoch_df) +
+  aes(x = epochs, y = version_group, color = training_status) +
+  geom_jitter(width = 0, height = 0.2, alpha = 0.7) +
+  scale_y_discrete(limits = rev) +
+  labs(x = "Epochs run", y = NULL, color = "Training") +
+  theme(legend.position = "bottom")
+```
+
+```{r, eval = nrow(validation_df) > 0}
+knitr::asis_output("\n### Validation loss\n")
 ```
 
 ```{r, eval = nrow(validation_df) > 0}
@@ -811,7 +876,20 @@ ggplot(validation_df) +
 ```
 
 ```{r, eval = nrow(training_df) > 0}
-knitr::asis_output("The table below has the number of epochs that were run (`epochs`) and allowed (`epoch_limit`), whether training stopped early, and the final and minimum validation loss for each fit.\n")
+knitr::asis_output(
+  "
+### Training of each fit
+
+- `epochs` and `epoch_limit`: the number of epochs that were run and the maximum number allowed.
+- `stopped_early`: whether training stopped before the maximum number of epochs.
+- `final_elbo_validation` and `min_elbo_validation`: the validation loss in the last epoch and the lowest validation loss in any epoch.
+- `training_status`: whether the fit converged, as described above.
+- `best_epoch`: the epoch with the lowest validation loss.
+- `late_loss_change`: the mean change in validation loss per epoch over the last 15 epochs, which is negative if the loss was still falling.
+
+The last two columns are only available if the validation loss for each epoch was saved.
+"
+)
 ```
 
 ```{r, eval = nrow(training_df) > 0}
