@@ -7,17 +7,22 @@ nextflow.enable.dsl=2
 // CellAssign is run with `bin/run_cellassign.py` once for each image in `params.cellassign_versions`,
 // each random seed in `params.cellassign_seeds`, and each minimum number of marker genes in `params.cellassign_min_marker_thresholds`,
 // and a single report comparing all versions to the reference is created with
-// `scripts/compare-metrics/cellassign-version-comparison.rmd`.
+// `cellassign-version-comparison.rmd`, which is in the same directory as this file.
 // The reference is either the existing CellAssign results from a previous scpca-nf run
 // (`params.cellassign_reference_checkpoints_dir`) or one of the versions that was run.
 //
-// Parameters specific to this workflow are defined in `config/compare_cellassign.config`,
-// which must be provided with `-c`. For example:
+// Parameters specific to this workflow are defined in `compare_cellassign.config` in the same directory as this file,
+// which must be provided with `-c`.
+// Run the workflow from the root of the repository, so that the main `nextflow.config` file is also used.
+// For example:
 //
-//   nextflow run compare-cellassign.nf \
-//     -c config/compare_cellassign.config \
+//   nextflow run evaluations/cellassign/compare-cellassign.nf \
+//     -c evaluations/cellassign/compare_cellassign.config \
 //     -profile batch,gpu \
 //     --project SCPCP000001
+//
+// The `bin` directory next to this file is a link to the main `bin` directory of the repository,
+// so that the scripts there are available to the processes in this workflow.
 //
 // Libraries are selected with `--project` or `--run_ids`, as in the main workflow.
 // By default, input files and the reference CellAssign results are read from the production results bucket.
@@ -26,7 +31,7 @@ nextflow.enable.dsl=2
 //   <cellassign_comparison_outdir>/<version label>/min-markers-<min markers>/seed-<seed>/celltype/<library_id>/<unique_id>_cellassign/
 //   <cellassign_comparison_outdir>/reports/
 
-include { getVersions; makeJson; parseNA; pullthroughContainer } from './lib/utils.nf'
+include { getVersions; makeJson; parseNA; pullthroughContainer } from '../../lib/utils.nf'
 
 
 def check_parameters() {
@@ -39,7 +44,7 @@ def check_parameters() {
   }
 
   if (!params.containsKey('cellassign_versions')) {
-    log.error("Workflow parameters are missing. Did you include `-c config/compare_cellassign.config`?")
+    log.error("Workflow parameters are missing. Did you include `-c evaluations/cellassign/compare_cellassign.config`?")
     System.exit(1)
   }
 

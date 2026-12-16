@@ -21,7 +21,7 @@ output:
 <!--
 This notebook compares CellAssign fits from one or more versions to a single set of reference fits,
 using the prediction matrices and the `scpca-meta.json` files saved with them.
-It is used by the `compare-cellassign.nf` workflow.
+It is used by the `compare-cellassign.nf` workflow in the same directory.
 
 Each of `reference_dir` and `comparison_dir` should be a local directory that contains
 `cellassign_predictions.tsv` and `scpca-meta.json` files in directories named `<unique_id>_cellassign`.
@@ -37,8 +37,6 @@ If `cellassign_training.json` files are present in the same directories as the c
 The validation loss for each epoch and the cell type proportions before and after training are only included
 if the summaries were created with the `--verbose_summary` option of `run_cellassign.py`.
 Use absolute paths, as relative paths are interpreted relative to this notebook's directory.
-
-The functions for evaluating pairs of fits are the same as in `cellassign-evaluation.rmd`.
 -->
 
 ```{r setup}
