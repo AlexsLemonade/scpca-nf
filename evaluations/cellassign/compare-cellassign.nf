@@ -248,12 +248,6 @@ process cellassign_comparison_report {
     cp "${report_template}" cellassign_report.rmd
 
     Rscript -e '
-      # the report requires mclust, which may not be present in the container
-      if (!requireNamespace("mclust", quietly = TRUE)) {
-        dir.create("r-lib")
-        .libPaths(c("r-lib", .libPaths()))
-        install.packages("mclust", lib = "r-lib", repos = "https://cloud.r-project.org")
-      }
       rmarkdown::render(
         "cellassign_report.rmd",
         output_file = "${report_html}",
