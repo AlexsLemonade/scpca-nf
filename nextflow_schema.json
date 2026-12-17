@@ -514,7 +514,14 @@
           "default": 400,
           "minimum": 1,
           "description": "Maximum number of training epochs for CellAssign",
-          "help_text": "Maximum number of epochs used to train the `CellAssign` model for each library. Training stops earlier if the model converges, so increasing this value only affects libraries that have not converged by this number of epochs."
+          "help_text": "Maximum number of epochs used to train the `CellAssign` model for each library. Training stops earlier if the model converges, so increasing this value only affects libraries that have not converged by this number of epochs. When `CellAssign` is run with a GPU, `cellassign_gpu_max_epochs` is used instead."
+        },
+        "cellassign_gpu_max_epochs": {
+          "type": "integer",
+          "default": 1000,
+          "minimum": 1,
+          "description": "Maximum number of training epochs for CellAssign when run with a GPU",
+          "help_text": "Maximum number of epochs used to train the `CellAssign` model for each library when `CellAssign` is run with a GPU. This is used in place of `cellassign_max_epochs`."
         },
         "infercnv_min_reference_cells": {
           "type": "integer",
