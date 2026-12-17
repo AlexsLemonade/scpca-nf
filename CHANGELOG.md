@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - New Docker container for `scimilarity`
 - New `cellassign_min_markers` parameter (default 5) to exclude cell types with few marker genes when running `CellAssign`
-- New `cellassign_max_epochs` parameter (default 400) to set the maximum number of training epochs when running `CellAssign`
+- New `cellassign_max_epochs` (default 400) and `cellassign_gpu_max_epochs` (default 1000) parameters to set the maximum number of training epochs when running `CellAssign` without and with a GPU, respectively
 
 ### Changed
 
