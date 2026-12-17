@@ -16,7 +16,24 @@ import anndata as adata
 import numpy as np
 import pandas as pd
 import scvi
+import torch
 from scvi.external import CellAssign
+
+
+def get_theta(model: CellAssign) -> np.ndarray:
+    """Get the cell type proportions (theta) from a CellAssign model."""
+    theta_logit = model.module.theta_logit.detach().cpu()
+    return torch.softmax(theta_logit, dim=-1).numpy()
+
+
+def finite_or_none(values) -> list:
+    """
+    Convert numeric values to a list of floats for json output.
+
+    Non-finite values are replaced with None, as NaN and Infinity are not valid json.
+    """
+    return [float(value) if np.isfinite(value) else None for value in values]
+
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
@@ -40,6 +57,15 @@ parser.add_argument(
     help=(
         "Optional path to file to save a summary of model training as json, including the number of epochs used."
         " This file is only created if a CellAssign model is trained."
+    ),
+)
+parser.add_argument(
+    "--verbose_summary",
+    dest="verbose_summary",
+    action="store_true",
+    help=(
+        "Add the validation loss for each epoch and the cell type proportions before and after training"
+        " to the summary file. This has no effect unless --output_summary is provided."
     ),
 )
 parser.add_argument(
@@ -201,6 +227,9 @@ gc.collect()
 # train and assign cell types
 scvi.external.CellAssign.setup_anndata(subset_adata, size_factor_key="size_factor")
 model = CellAssign(subset_adata, ref_matrix)
+# save the cell type proportions before training, for the verbose training summary
+if args.verbose_summary:
+    initial_theta = get_theta(model)
 # smaller than default batch to preserve memory
 # early stopping is on by default, so max_epochs is only reached if the model has not converged
 model.train(
@@ -232,9 +261,18 @@ if args.output_summary:
         "epochs": trainer.current_epoch,
         "max_epochs": args.max_epochs,
         "stopped_early": early_stopping_reason is not None,
-        "elbo_validation_final": float(elbo_validation.iloc[-1]),
-        "elbo_validation_best": float(elbo_validation.min()),
+        "elbo_validation_final": finite_or_none([elbo_validation.iloc[-1]])[0],
+        "elbo_validation_best": finite_or_none([elbo_validation.min()])[0],
     }
+    if args.verbose_summary:
+        # validation ELBO for each epoch, in order
+        training_summary["elbo_validation"] = finite_or_none(elbo_validation)
+        # cell type proportions (theta) before and after training, in the order of `celltype`
+        training_summary["theta"] = {
+            "celltype": model.cell_type_markers.columns.to_list(),
+            "initial": finite_or_none(initial_theta),
+            "final": finite_or_none(get_theta(model)),
+        }
     with open(args.output_summary, "w") as f:
         json.dump(training_summary, f, indent=2)
         f.write("\n")
