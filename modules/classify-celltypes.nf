@@ -63,6 +63,8 @@ process classify_cellassign {
     tuple val(meta.unique_id), path(cellassign_dir)
   script:
     cellassign_dir = file(meta.cellassign_dir).name
+    // training is faster with a GPU, so a different maximum number of epochs is used
+    max_epochs = task.accelerator ? params.cellassign_gpu_max_epochs : params.cellassign_max_epochs
     meta += getVersions()
     meta_json = makeJson(meta)
     """
@@ -76,7 +78,7 @@ process classify_cellassign {
       --output_summary "${cellassign_dir}/cellassign_training.json" \
       --reference "${cellassign_reference_file}" \
       --min_markers ${meta.cellassign_min_markers} \
-      --max_epochs ${params.cellassign_max_epochs} \
+      --max_epochs ${max_epochs} \
       --seed ${params.seed} \
       --threads ${task.cpus} \
       --batch_size ${256 / 2 ** (task.attempt - 1)} # reduce batch size for each retry to avoid memory issues
