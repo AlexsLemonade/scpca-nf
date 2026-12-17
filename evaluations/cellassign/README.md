@@ -84,7 +84,7 @@ reports/cellassign_versions_vs_<reference label>.html
 
 For the run completed on 2026-12-17, we reached the following conclusions:
 
-- Sensitiveity to the random seed is the largest source of differences in cell type assignments, in concert with the minimum number of marker genes.
+- Sensitivity to the random seed is the largest source of differences in cell type assignments, in concert with the minimum number of marker genes.
 - With no minimum on the number of marker genes, some assignments are quite unstable, notably "Trophoblast stem cells" and "Glycinergic neurons", which have only 1 or 2 marker genes in the reference, respectively.
 - Once we require at least 5 marker genes, the assignments are much more stable.
 - The CPU-GPU variation does not seem to be the major source of differences in cell type assignments.

@@ -48,6 +48,7 @@ GEX
 GHA
 Github
 glioblastoma
+glycinergic
 GRCh
 HD
 HDF
@@ -99,6 +100,7 @@ subdiagnosis
 sudo
 tabset
 toolchain
+trophoblast
 TPM
 transcriptome
 transcriptomic
