@@ -369,6 +369,69 @@ agreement_df |>
   labs(x = "Label agreement", y = NULL)
 ```
 
+## Most common label changes between replicate runs
+
+```{r}
+#| include: false
+# the labels of every cell in both runs of every pair of replicate runs
+replicate_labels <- agreement_df |>
+  dplyr::filter(main, measure == measure_levels[1]) |>
+  dplyr::select(library_id, run_1, run_2 = run, min_markers) |>
+  dplyr::inner_join(
+    label_df,
+    by = c("library_id", "run_1" = "run"),
+    relationship = "many-to-many"
+  ) |>
+  dplyr::inner_join(
+    label_df,
+    by = c("library_id", "run_2" = "run", "barcode"),
+    suffix = c("_1", "_2")
+  ) |>
+  dplyr::mutate(
+    dplyr::across(c(label_1, label_2), \(label) {
+      ifelse(label == "other", "Unknown", label)
+    })
+  )
+
+# the fraction of cells with each pair of different labels, in either order
+change_df <- replicate_labels |>
+  dplyr::mutate(
+    cell_types = paste(
+      pmin(label_1, label_2),
+      pmax(label_1, label_2),
+      sep = " / "
+    )
+  ) |>
+  dplyr::count(min_markers, changed = label_1 != label_2, cell_types) |>
+  dplyr::mutate(fraction = n / sum(n), .by = min_markers) |>
+  dplyr::filter(changed)
+
+# the fraction of cells with any change of label, as text
+change_totals <- change_df |>
+  dplyr::summarize(fraction = sum(fraction), .by = min_markers) |>
+  dplyr::mutate(
+    text = sprintf("%.2f with a minimum of %d markers", fraction, min_markers)
+  )
+```
+
+This table shows which cell types are assigned in place of each other when replicate runs disagree.
+Each row is a pair of cell types, and the five most common pairs are shown for each minimum number of markers.
+`Unknown` means that the cell was not assigned a cell type.
+
+**Fraction of cells** is the fraction of cells that were assigned one of the cell types in one run and the other cell type in a replicate run, for all versions, all libraries, and all pairs of replicate runs.
+The fraction of cells with any change of label was `r paste(change_totals$text, collapse = " and ")`.
+
+```{r}
+change_df |>
+  dplyr::slice_max(n, n = 5, by = min_markers, with_ties = FALSE) |>
+  dplyr::select(
+    `Minimum markers` = min_markers,
+    `Cell types` = cell_types,
+    `Fraction of cells` = fraction
+  ) |>
+  knitr::kable(digits = 3)
+```
+
 ## Agreement between versions and between CPU and GPU
 
 Each tile is the mean label agreement between two sets of runs, across all libraries and all pairs of runs.
