@@ -43,7 +43,12 @@ repos:
     hooks:
       - id: check-added-large-files
         args: ["--maxkb=200"]
-        exclude: 'pixi\.lock$'
+        # `exclude` files here are _allowed_ large files.
+        exclude: |
+          (?x)(
+            pixi\.lock|
+            ^evaluations/cellassign/results/reports/.*\.html
+          )$
       - id: end-of-file-fixer
         exclude: '\.Rd'
 ci:
