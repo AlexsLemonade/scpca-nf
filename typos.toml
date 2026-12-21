@@ -2,7 +2,8 @@
 extend-exclude = [
   "references/*.tsv",
   "references/*.json",
-  "references/scripts/create-formatting-reference.py"
+  "references/scripts/create-formatting-reference.py",
+  "evaluations/cellassign/results/reports/*.html"
 ]
 
 [default.extend-identifiers]

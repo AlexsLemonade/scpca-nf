@@ -1,0 +1,593 @@
+---
+params:
+  reference_dir: ""
+  comparison_dir: ""
+  reference_label: "reference"
+  comparison_label: "comparison"
+title: "`CellAssign` version comparison"
+subtitle: "Consistency of cell type assignments across versions and parameters"
+author: "Childhood Cancer Data Lab"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    collapsed: false
+    code_folding: hide
+---
+
+<!--
+This notebook compares the cell types assigned by CellAssign in a set of runs.
+It is used by the `compare-cellassign.nf` workflow in the same directory.
+
+`reference_dir` and `comparison_dir` are local directories that are searched recursively for directories named `<unique_id>_cellassign`,
+which contain `cellassign_predictions.tsv` and `scpca-meta.json` files and, for the comparison runs, `cellassign_training.json` files.
+Use absolute paths, as relative paths are interpreted relative to this notebook's directory.
+
+The reference is a single run, named `reference_label`, which is not treated as a source of truth.
+The comparison results are divided into runs by the `cellassign_version_label` (or `comparison_label` if it was not recorded),
+`cellassign_min_markers`, `cellassign_max_epochs`, and `cellassign_seed` fields of the `scpca-meta.json` files.
+A `-cpu` or `-gpu` suffix is removed from the version label to get the version, and `cellassign_accelerator` records which was used.
+
+Runs that differ only by the seed are replicates, including the reference if it has the same parameters as other runs.
+The main comparisons use only the runs with the smallest maximum number of epochs.
+-->
+
+```{r setup}
+#| include: false
+library(ggplot2)
+
+knitr::opts_chunk$set(echo = FALSE, fig.width = 9)
+options(knitr.kable.NA = "-")
+theme_set(
+  theme_bw() +
+    theme(
+      panel.grid.minor = element_blank(),
+      strip.background = element_rect(fill = "grey95", color = NA),
+      legend.position = "bottom"
+    )
+)
+
+ref_label <- params$reference_label
+
+# fields to read from the scpca-meta.json file for each library
+meta_fields <- c(
+  "cellassign_version_label",
+  "cellassign_accelerator",
+  "cellassign_min_markers",
+  "cellassign_max_epochs",
+  "cellassign_seed",
+  "scvi_container",
+  "cellassign_batch_size",
+  "scpca_version"
+)
+
+# colors for versions, in an order that keeps neighboring colors distinguishable with color vision deficiency
+version_palette <- c(
+  "#257de0",
+  "#f47230",
+  "#00b894",
+  "#f2a600",
+  "#ee7fac",
+  "#008a17",
+  "#6a4ce2",
+  "#ec4647"
+)
+
+# point shapes for libraries
+library_shapes <- c(16, 17, 15, 18, 4, 8)
+```
+
+```{r}
+#| include: false
+# Functions
+
+# find all predictions files in a directory
+# returns a data frame with the library id, file path, and the metadata fields as character columns
+find_predictions <- function(dir) {
+  files <- list.files(
+    normalizePath(dir, mustWork = TRUE),
+    pattern = "^cellassign_predictions\\.tsv$",
+    recursive = TRUE,
+    full.names = TRUE
+  )
+  meta_df <- files |>
+    purrr::map(\(file) {
+      meta <- jsonlite::read_json(file.path(dirname(file), "scpca-meta.json"))
+      meta_fields |>
+        purrr::set_names() |>
+        purrr::map_chr(\(field) {
+          as.character(purrr::pluck(meta, field, .default = NA))
+        })
+    }) |>
+    dplyr::bind_rows()
+  tibble::tibble(
+    library_id = stringr::str_remove(basename(dirname(files)), "_cellassign$"),
+    file = files,
+    meta_df
+  )
+}
+
+# read the cell type assigned to each cell from a predictions file, which is the one with the highest probability
+read_labels <- function(file) {
+  pred_df <- readr::read_tsv(file, show_col_types = FALSE)
+  pred_mat <- as.matrix(dplyr::select(pred_df, -barcode))
+  tibble::tibble(
+    barcode = pred_df$barcode,
+    label = colnames(pred_mat)[max.col(pred_mat, ties.method = "first")]
+  )
+}
+
+# calculate the label agreement between every pair of runs for one library
+# `library_labels` is a data frame with the `run`, `barcode`, and `label` of each cell, with the runs in order
+# returns a data frame with one row for each pair of runs
+pairwise_agreement <- function(library_labels) {
+  label_mat <- library_labels |>
+    tidyr::pivot_wider(names_from = run, values_from = label) |>
+    dplyr::select(-barcode) |>
+    as.matrix()
+  run_pairs <- utils::combn(colnames(label_mat), 2)
+  tibble::tibble(
+    run_1 = run_pairs[1, ],
+    run_2 = run_pairs[2, ],
+    # cells are only compared if they have a label in both runs
+    label_agreement = purrr::map2_dbl(run_1, run_2, \(run_a, run_b) {
+      mean(label_mat[, run_a] == label_mat[, run_b], na.rm = TRUE)
+    })
+  )
+}
+
+# combine the unique values of a vector into a single string for display, or NA if there are none
+collapse_values <- function(values) {
+  dplyr::na_if(paste(sort(unique(values)), collapse = ", "), "")
+}
+
+# facet labels for the minimum number of marker genes
+min_labeller <- labeller(min_markers = \(value) {
+  paste("Minimum markers:", value)
+})
+```
+
+```{r}
+#| include: false
+# find the predictions files and the parameters of each run, with the reference first
+files <- dplyr::bind_rows(
+  reference = find_predictions(params$reference_dir),
+  comparison = find_predictions(params$comparison_dir),
+  .id = "source"
+) |>
+  dplyr::mutate(
+    is_ref = source == "reference",
+    version_label = cellassign_version_label |>
+      dplyr::coalesce(ifelse(is_ref, ref_label, params$comparison_label)),
+    version = stringr::str_remove(version_label, "(?i)[-_ ]?(cpu|gpu)$"),
+    accelerator = toupper(cellassign_accelerator),
+    # a version run on a CPU or a GPU
+    config = ifelse(is.na(accelerator), version, paste(version, accelerator)),
+    min_markers = as.integer(cellassign_min_markers),
+    max_epochs = as.integer(cellassign_max_epochs),
+    seed = cellassign_seed,
+    run = ifelse(
+      is_ref,
+      ref_label,
+      paste(version_label, min_markers, max_epochs, seed)
+    ),
+    # runs with the same parameters, which only differ by seed, are replicates
+    parameter_set = paste(config, min_markers, max_epochs),
+    # the main comparisons use the smallest maximum number of epochs
+    main = is.na(max_epochs) | max_epochs == min(max_epochs, na.rm = TRUE)
+  ) |>
+  dplyr::arrange(
+    !is_ref,
+    version,
+    accelerator,
+    min_markers,
+    max_epochs,
+    seed
+  ) |>
+  dplyr::mutate(config = factor(config, levels = unique(config)))
+
+runs <- files |>
+  dplyr::distinct(
+    run,
+    version,
+    accelerator,
+    config,
+    min_markers,
+    max_epochs,
+    parameter_set,
+    main
+  )
+
+base_epochs <- min(files$max_epochs, na.rm = TRUE)
+n_configs <- nlevels(files$config)
+
+# all agreement plots use the same colors for the version and the same shapes for the library
+versions <- sort(unique(files$version[!files$is_ref]))
+version_scale <- scale_color_manual(
+  name = "Version",
+  values = setNames(version_palette[seq_along(versions)], versions)
+)
+library_ids <- sort(unique(files$library_id))
+# if there are more libraries than shapes, all libraries have the same shape
+shape_by_library <- length(library_ids) <= length(library_shapes)
+library_scale <- scale_shape_manual(
+  name = "Library",
+  values = if (shape_by_library) {
+    setNames(library_shapes[seq_along(library_ids)], library_ids)
+  } else {
+    setNames(rep(library_shapes[1], length(library_ids)), library_ids)
+  },
+  guide = if (shape_by_library) "legend" else "none"
+)
+```
+
+```{r}
+#| include: false
+# read the cell type labels for every library in every run
+label_df <- files |>
+  dplyr::mutate(labels = purrr::map(file, read_labels)) |>
+  dplyr::select(run, library_id, labels) |>
+  tidyr::unnest(labels)
+
+# label agreement between every pair of runs for each library, with the parameters of both runs
+# the reference is the first run, so it is always `run_1`
+pair_df <- label_df |>
+  split(label_df$library_id) |>
+  purrr::map(pairwise_agreement) |>
+  dplyr::bind_rows(.id = "library_id") |>
+  dplyr::left_join(runs, by = c("run_1" = "run")) |>
+  dplyr::left_join(runs, by = c("run_2" = "run"), suffix = c("_1", "_2"))
+
+# agreement between replicate runs and agreement with the reference, with the parameters of the second run
+measure_levels <- c("Between replicate runs", paste("With", ref_label))
+agreement_df <- list(
+  dplyr::filter(pair_df, parameter_set_1 == parameter_set_2),
+  dplyr::filter(pair_df, run_1 == ref_label)
+) |>
+  purrr::set_names(measure_levels) |>
+  dplyr::bind_rows(.id = "measure") |>
+  dplyr::mutate(measure = factor(measure, levels = measure_levels)) |>
+  dplyr::rename_with(
+    \(name) stringr::str_remove(name, "_2$"),
+    dplyr::ends_with("_2")
+  )
+
+# the fraction of cells in each run that were not assigned a cell type
+unknown_df <- label_df |>
+  dplyr::summarize(unknown = mean(label == "other"), .by = run) |>
+  dplyr::inner_join(runs, by = "run")
+```
+
+## What was compared
+
+`CellAssign` was run on `r dplyr::n_distinct(label_df$library_id)` libraries with each combination of the versions and parameters in the table below.
+
+- **Version**: the version of the container used to run `CellAssign`.
+- **CPU or GPU**: the type of processor used for training.
+- **Minimum markers**: the minimum number of marker genes that a cell type needs to be included in the model.
+- **Maximum epochs**: the limit on the number of training epochs.
+- **Seeds**: the number of random seeds that were used.
+  Runs that differ only by the seed are replicates, and would ideally give the same results.
+
+`r ref_label` is a single set of cell type assignments, made with one set of parameter choices.
+It is not a source of truth.
+Agreement with `r ref_label` shows how much the assignments would change, not which assignments are better.
+
+```{r}
+files |>
+  dplyr::summarize(
+    `Minimum markers` = collapse_values(min_markers),
+    `Maximum epochs` = collapse_values(max_epochs),
+    Seeds = dplyr::na_if(dplyr::n_distinct(seed, na.rm = TRUE), 0L),
+    Container = collapse_values(scvi_container),
+    `Batch size` = collapse_values(cellassign_batch_size),
+    `scpca-nf version` = collapse_values(scpca_version),
+    .by = c(version, accelerator)
+  ) |>
+  dplyr::rename(Version = version, `CPU or GPU` = accelerator) |>
+  knitr::kable()
+```
+
+All comparisons in this report use **label agreement**: the fraction of cells in a library that were assigned the same cell type in two runs.
+The summary and the first two figures use only the runs with a maximum of `r base_epochs` epochs.
+
+## Summary
+
+Each row is one combination of version, CPU or GPU, and minimum markers.
+Rows are ordered from the most consistent to the least consistent between replicate runs.
+
+- **Between replicate runs**: the label agreement between runs that differ only by the seed, for every library and every pair of seeds.
+  A low value means that the assignments depend on the seed.
+- **With `r ref_label`**: the label agreement with `r ref_label`, for every library and every seed.
+- **Unknown cells**: the fraction of all cells that were not assigned a cell type, as the range across the replicate runs.
+
+```{r}
+unknown_summary <- unknown_df |>
+  dplyr::filter(main) |>
+  dplyr::summarize(
+    `Unknown cells` = sprintf("%.2f to %.2f", min(unknown), max(unknown)),
+    .by = parameter_set
+  )
+
+agreement_df |>
+  dplyr::filter(main) |>
+  dplyr::summarize(
+    median = median(label_agreement),
+    lowest = min(label_agreement),
+    .by = c(measure, version, accelerator, min_markers, parameter_set)
+  ) |>
+  tidyr::pivot_wider(
+    names_from = measure,
+    values_from = c(median, lowest),
+    names_glue = "{measure}: {.value}",
+    names_vary = "slowest"
+  ) |>
+  dplyr::left_join(unknown_summary, by = "parameter_set") |>
+  dplyr::arrange(
+    dplyr::desc(`Between replicate runs: median`),
+    dplyr::desc(`Between replicate runs: lowest`)
+  ) |>
+  dplyr::select(
+    Version = version,
+    `CPU or GPU` = accelerator,
+    `Minimum markers` = min_markers,
+    dplyr::everything(),
+    -parameter_set
+  ) |>
+  knitr::kable(digits = 2)
+```
+
+In `r ref_label`, `r sprintf("%.2f", unknown_df$unknown[unknown_df$run == ref_label])` of all cells were not assigned a cell type.
+
+## Consistency between replicate runs and agreement with `r ref_label`
+
+Each row is a version run on a CPU or a GPU, and each column of panels is a minimum number of marker genes.
+`r if (shape_by_library) "The shape of each point shows the library."`
+The vertical bars are medians.
+
+- **Top panels**: each point is one library and one pair of replicate runs, which differ only by the seed.
+  Points near 1 mean that the assignments do not depend on the seed.
+- **Bottom panels**: each point is one library in one run, compared to `r ref_label`.
+  Points near 1 mean that the assignments would change little from `r ref_label`.
+
+```{r, fig.height = 2 + 0.7 * n_configs}
+agreement_df |>
+  dplyr::filter(main) |>
+  ggplot() +
+  aes(x = label_agreement, y = config, color = version, shape = library_id) +
+  geom_point(
+    size = 2.5,
+    alpha = 0.6,
+    position = position_jitter(width = 0, height = 0.2, seed = 2025)
+  ) +
+  stat_summary(
+    fun = median,
+    geom = "point",
+    orientation = "y",
+    shape = "|",
+    size = 8,
+    show.legend = FALSE
+  ) +
+  facet_grid(
+    rows = vars(measure),
+    cols = vars(min_markers),
+    labeller = min_labeller
+  ) +
+  scale_x_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
+  scale_y_discrete(limits = rev) +
+  version_scale +
+  library_scale +
+  labs(x = "Label agreement", y = NULL)
+```
+
+## Most common label changes between replicate runs
+
+```{r}
+#| include: false
+# the labels of every cell in both runs of every pair of replicate runs
+replicate_labels <- agreement_df |>
+  dplyr::filter(main, measure == measure_levels[1]) |>
+  dplyr::select(library_id, run_1, run_2 = run, min_markers) |>
+  dplyr::inner_join(
+    label_df,
+    by = c("library_id", "run_1" = "run"),
+    relationship = "many-to-many"
+  ) |>
+  dplyr::inner_join(
+    label_df,
+    by = c("library_id", "run_2" = "run", "barcode"),
+    suffix = c("_1", "_2")
+  ) |>
+  dplyr::mutate(
+    dplyr::across(c(label_1, label_2), \(label) {
+      ifelse(label == "other", "Unknown", label)
+    })
+  )
+
+# the fraction of cells with each pair of different labels, in either order
+change_df <- replicate_labels |>
+  dplyr::mutate(
+    cell_types = paste(
+      pmin(label_1, label_2),
+      pmax(label_1, label_2),
+      sep = " / "
+    )
+  ) |>
+  dplyr::count(min_markers, changed = label_1 != label_2, cell_types) |>
+  dplyr::mutate(fraction = n / sum(n), .by = min_markers) |>
+  dplyr::filter(changed)
+
+# the fraction of cells with any change of label, as text
+change_totals <- change_df |>
+  dplyr::summarize(fraction = sum(fraction), .by = min_markers) |>
+  dplyr::mutate(
+    text = sprintf("%.2f with a minimum of %d markers", fraction, min_markers)
+  )
+```
+
+This table shows which cell types are assigned in place of each other when replicate runs disagree.
+Each row is a pair of cell types, and the five most common pairs are shown for each minimum number of markers.
+`Unknown` means that the cell was not assigned a cell type.
+
+**Fraction of cells** is the fraction of cells that were assigned one of the cell types in one run and the other cell type in a replicate run, for all versions, all libraries, and all pairs of replicate runs.
+The fraction of cells with any change of label was `r paste(change_totals$text, collapse = " and ")`.
+
+```{r}
+change_df |>
+  dplyr::slice_max(n, n = 5, by = min_markers, with_ties = FALSE) |>
+  dplyr::select(
+    `Minimum markers` = min_markers,
+    `Cell types` = cell_types,
+    `Fraction of cells` = fraction
+  ) |>
+  knitr::kable(digits = 3)
+```
+
+## Agreement between versions and between CPU and GPU
+
+Each tile is the mean label agreement between two sets of runs, across all libraries and all pairs of runs.
+On the diagonal, the pairs are replicate runs that differ only by the seed.
+A reference with no recorded parameters is shown as its own row and column in every panel.
+
+A change of version, or between CPU and GPU, makes little difference if the agreement between the two is as high as the agreement between replicate runs on the diagonal.
+
+```{r, fig.height = 2.5 + 0.45 * n_configs}
+# a run with no recorded minimum number of markers is compared to the runs for every minimum
+tile_df <- pair_df |>
+  dplyr::filter(
+    main_1,
+    main_2,
+    is.na(min_markers_1) | min_markers_1 == min_markers_2
+  ) |>
+  dplyr::select(
+    min_markers = min_markers_2,
+    config_1,
+    config_2,
+    label_agreement
+  )
+
+# include each pair in both orders to fill both halves of the matrix
+dplyr::bind_rows(
+  tile_df,
+  dplyr::rename(tile_df, config_1 = config_2, config_2 = config_1)
+) |>
+  dplyr::summarize(
+    label_agreement = mean(label_agreement),
+    .by = c(min_markers, config_1, config_2)
+  ) |>
+  ggplot() +
+  aes(x = config_1, y = config_2, fill = label_agreement) +
+  geom_tile(color = "white", linewidth = 1) +
+  geom_text(
+    aes(
+      label = sprintf("%.2f", label_agreement),
+      color = label_agreement > 0.55
+    ),
+    size = 3.5
+  ) +
+  facet_wrap(vars(min_markers), labeller = min_labeller) +
+  scale_fill_gradient(low = "#cce3fd", high = "#0e3d7e", limits = c(0, 1)) +
+  scale_color_manual(
+    values = c("TRUE" = "white", "FALSE" = "grey10"),
+    guide = "none"
+  ) +
+  scale_y_discrete(limits = rev) +
+  coord_equal() +
+  labs(x = NULL, y = NULL, fill = "Mean label\nagreement") +
+  theme(
+    panel.grid = element_blank(),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "right"
+  )
+```
+
+```{r}
+#| include: false
+# versions that were run with more than one maximum number of epochs
+epoch_df <- agreement_df |>
+  dplyr::filter(dplyr::n_distinct(max_epochs) > 1, .by = c(config, min_markers))
+
+# whether training stopped before the maximum number of epochs, for the runs with a training summary
+training_df <- files |>
+  dplyr::mutate(
+    summary_file = file.path(dirname(file), "cellassign_training.json")
+  ) |>
+  dplyr::filter(file.exists(summary_file)) |>
+  dplyr::mutate(
+    converged = purrr::map_lgl(summary_file, \(file) {
+      jsonlite::fromJSON(file)$stopped_early
+    })
+  )
+```
+
+## Longer training
+
+This figure shows the same two measures of label agreement for the versions that were run with more than one maximum number of epochs.
+The points are the same as in the first figure, and the lines join the medians.
+
+```{r, fig.height = 6}
+ggplot(epoch_df) +
+  aes(
+    x = factor(max_epochs),
+    y = label_agreement,
+    color = version,
+    shape = library_id,
+    group = config
+  ) +
+  geom_point(size = 2.5, alpha = 0.6, position = position_dodge(width = 0.5)) +
+  stat_summary(
+    fun = median,
+    geom = "line",
+    position = position_dodge(width = 0.5),
+    linewidth = 0.7
+  ) +
+  facet_grid(
+    rows = vars(measure),
+    cols = vars(min_markers),
+    labeller = min_labeller
+  ) +
+  scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
+  version_scale +
+  library_scale +
+  labs(x = "Maximum epochs", y = "Label agreement")
+```
+
+Training stops before the maximum number of epochs if the validation loss has stopped improving, which is counted as converged.
+The table shows how many of the trained models converged, out of one model for each library and seed.
+
+```{r}
+training_df |>
+  dplyr::summarize(
+    converged = paste(sum(converged), "of", dplyr::n()),
+    .by = c(config, version, accelerator, min_markers, max_epochs)
+  ) |>
+  dplyr::arrange(max_epochs, config, min_markers) |>
+  tidyr::pivot_wider(
+    names_from = max_epochs,
+    values_from = converged,
+    values_fill = "not run",
+    names_glue = "Converged within {max_epochs} epochs"
+  ) |>
+  dplyr::arrange(config, min_markers) |>
+  dplyr::select(
+    Version = version,
+    `CPU or GPU` = accelerator,
+    `Minimum markers` = min_markers,
+    dplyr::starts_with("Converged")
+  ) |>
+  knitr::kable()
+```
+
+## Conclusions
+
+The biggest change seems to be from setting a minimum number of marker genes to 5, with the extended number of epochs having little effect on the assignments.
+
+It does seem that we were occasionally able to replicate the current `CellAssign` results with the previous version, but it was highly dependent on the seed.
+Overall, the improved consistency with a lower bound on the number of markers to include an assignment in the model seems worth doing, despite the low agreement with previous assignments; the new assignments are likely to be more consistent and reproducible.
+
+## Session info
+
+```{r}
+sessionInfo()
+```
