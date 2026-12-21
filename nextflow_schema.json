@@ -663,24 +663,24 @@
         },
         "cellbrowser_container": {
           "type": "string",
-          "default": "ghcr.io/alexslemonade/scpca-nf/cellbrowser:v0.11.0",
+          "default": "ghcr.io/alexslemonade/scpca-nf/cellbrowser:v0.11.1",
           "fa_icon": "fab fa-docker"
         },
         "scvi_container": {
           "type": "string",
-          "default": "ghcr.io/alexslemonade/scpca-nf/scvi:v0.11.0-gpu",
+          "default": "ghcr.io/alexslemonade/scpca-nf/scvi:v0.11.1-gpu",
           "hidden": true,
           "fa_icon": "fab fa-docker"
         },
         "scimilarity_container": {
           "type": "string",
-          "default": "ghcr.io/alexslemonade/scpca-nf/scimilarity:edge",
+          "default": "ghcr.io/alexslemonade/scpca-nf/scimilarity:v0.11.1",
           "hidden": true,
           "fa_icon": "fab fa-docker"
         },
         "vireo_container": {
           "type": "string",
-          "default": "ghcr.io/alexslemonade/scpca-nf/vireo-snp:v0.11.0",
+          "default": "ghcr.io/alexslemonade/scpca-nf/vireo-snp:v0.11.1",
           "hidden": true,
           "fa_icon": "fab fa-docker"
         },
