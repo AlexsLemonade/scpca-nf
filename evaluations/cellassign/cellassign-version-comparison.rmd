@@ -73,6 +73,9 @@ version_palette <- c(
   "#6a4ce2",
   "#ec4647"
 )
+
+# point shapes for libraries
+library_shapes <- c(16, 17, 15, 18, 4, 8)
 ```
 
 ```{r}
@@ -199,15 +202,23 @@ runs <- files |>
 base_epochs <- min(files$max_epochs, na.rm = TRUE)
 n_configs <- nlevels(files$config)
 
-# all agreement plots use the same colors for the version and the same shapes for the CPU or GPU
+# all agreement plots use the same colors for the version and the same shapes for the library
 versions <- sort(unique(files$version[!files$is_ref]))
 version_scale <- scale_color_manual(
   name = "Version",
   values = setNames(version_palette[seq_along(versions)], versions)
 )
-accelerator_scale <- scale_shape_manual(
-  name = "CPU or GPU",
-  values = c(CPU = 16, GPU = 17)
+library_ids <- sort(unique(files$library_id))
+# if there are more libraries than shapes, all libraries have the same shape
+shape_by_library <- length(library_ids) <= length(library_shapes)
+library_scale <- scale_shape_manual(
+  name = "Library",
+  values = if (shape_by_library) {
+    setNames(library_shapes[seq_along(library_ids)], library_ids)
+  } else {
+    setNames(rep(library_shapes[1], length(library_ids)), library_ids)
+  },
+  guide = if (shape_by_library) "legend" else "none"
 )
 ```
 
@@ -332,6 +343,7 @@ In `r ref_label`, `r sprintf("%.2f", unknown_df$unknown[unknown_df$run == ref_la
 ## Consistency between replicate runs and agreement with `r ref_label`
 
 Each row is a version run on a CPU or a GPU, and each column of panels is a minimum number of marker genes.
+`r if (shape_by_library) "The shape of each point shows the library."`
 The vertical bars are medians.
 
 - **Top panels**: each point is one library and one pair of replicate runs, which differ only by the seed.
@@ -343,7 +355,7 @@ The vertical bars are medians.
 agreement_df |>
   dplyr::filter(main) |>
   ggplot() +
-  aes(x = label_agreement, y = config, color = version, shape = accelerator) +
+  aes(x = label_agreement, y = config, color = version, shape = library_id) +
   geom_point(
     size = 2.5,
     alpha = 0.6,
@@ -365,7 +377,7 @@ agreement_df |>
   scale_x_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
   scale_y_discrete(limits = rev) +
   version_scale +
-  accelerator_scale +
+  library_scale +
   labs(x = "Label agreement", y = NULL)
 ```
 
@@ -520,7 +532,7 @@ ggplot(epoch_df) +
     x = factor(max_epochs),
     y = label_agreement,
     color = version,
-    shape = accelerator,
+    shape = library_id,
     group = config
   ) +
   geom_point(size = 2.5, alpha = 0.6, position = position_dodge(width = 0.5)) +
@@ -537,9 +549,7 @@ ggplot(epoch_df) +
   ) +
   scale_y_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.25)) +
   version_scale +
-  accelerator_scale +
-  # only GPU runs have more than one maximum number of epochs, so the shape does not need a legend
-  guides(shape = "none") +
+  library_scale +
   labs(x = "Maximum epochs", y = "Label agreement")
 ```
 
