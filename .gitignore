@@ -27,3 +27,9 @@ scripts/compare-metrics/metrics.rds
 
 # schema backup file
 cavatica/sb_nextflow_schema.yaml.bak
+
+.scratch/
+
+# evaluation results files (except for the report)
+evaluations/cellassign/results/*
+!evaluations/cellassign/results/reports

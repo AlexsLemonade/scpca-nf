@@ -251,6 +251,7 @@ processed_experiment_metadata_conditional = {
         "cellassign_reference_organs": "character",
         "cellassign_reference_source": "character",
         "cellassign_reference_version": "character",
+        "cellassign_min_markers": "integer",
     },
     "has_scimilarity": {
         "celltype_methods": "character",

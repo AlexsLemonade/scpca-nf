@@ -1,6 +1,6 @@
 
 // Include utility functions
-include { getVersions; makeJson; updateMetaFromFile; getMetaVal; pullthroughContainer } from '../lib/utils.nf'
+include { getVersions; makeJson; updateMetaFromFile; getMetaVal; checkpointIsReusable; pullthroughContainer } from '../lib/utils.nf'
 
 process cellranger_flex_single {
   container "${pullthroughContainer(params.cellranger_container, params.pullthrough_registry)}"
@@ -149,6 +149,8 @@ workflow flex_quant{
             || it.ref_assembly != stored_ref_assembly
             // or the technology has changed (to ensure re-mapping if tech was updated)
             || it.technology.toLowerCase() != stored_tech.toLowerCase()
+            // or this is a release run and the existing results were not created by a release
+            || !checkpointIsReusable(file("${it.cellranger_multi_results_dir}/scpca-meta.json"))
           )
         )
         has_cellranger_flex: file(it.cellranger_multi_results_dir).exists()
@@ -219,7 +221,7 @@ workflow flex_quant{
           meta,
           file("${multi_out}/count/raw_feature_bc_matrix", type: 'dir'),
           versions,
-          file("${per_sample_out}/${meta.library_id}/metrics_summary.csv")
+          file("${per_sample_out}/metrics_summary.csv")
         ]
       }
     .mix(cellranger_flex_multi_flat_ch)

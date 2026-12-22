@@ -176,11 +176,11 @@
           "help_text": "If merge results already exist, recreating them can be skipped if desired. Only used in the merge.nf workflow.",
           "hidden": true
         },
-        "max_merge_libraries": {
+        "max_merge_samples": {
           "type": "integer",
           "default": 100,
-          "description": "Maximum number of libraries to merge",
-          "help_text": "The maximum number of libraries to merge into a single object. This is used to limit the size of the merged object and can be adjusted based on the available memory and processing power. Only used in the merge.nf workflow.",
+          "description": "Maximum number of samples to merge",
+          "help_text": "The maximum number of samples to merge into a single object; projects with more samples are not merged. This is used to limit the size of the merged object and can be adjusted based on the available memory and processing power. Only used in the merge.nf workflow.",
           "hidden": true
         },
         "build_refs": {
@@ -502,6 +502,27 @@
           "description": "SingleR label name",
           "help_text": "Label name for `SingleR` references, used in `build-celltype-ref.nf`."
         },
+        "cellassign_min_markers": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 0,
+          "description": "Minimum number of marker genes for a cell type to be used by CellAssign",
+          "help_text": "Cell types in the `CellAssign` reference with fewer than this number of marker genes present in a library are not used for annotation. Use 0 to keep all cell types."
+        },
+        "cellassign_max_epochs": {
+          "type": "integer",
+          "default": 400,
+          "minimum": 1,
+          "description": "Maximum number of training epochs for CellAssign",
+          "help_text": "Maximum number of epochs used to train the `CellAssign` model for each library. Training stops earlier if the model converges, so increasing this value only affects libraries that have not converged by this number of epochs. When `CellAssign` is run with a GPU, `cellassign_gpu_max_epochs` is used instead."
+        },
+        "cellassign_gpu_max_epochs": {
+          "type": "integer",
+          "default": 1000,
+          "minimum": 1,
+          "description": "Maximum number of training epochs for CellAssign when run with a GPU",
+          "help_text": "Maximum number of epochs used to train the `CellAssign` model for each library when `CellAssign` is run with a GPU. This is used in place of `cellassign_max_epochs`."
+        },
         "infercnv_min_reference_cells": {
           "type": "integer",
           "default": 100,
@@ -592,12 +613,6 @@
           "hidden": true,
           "fa_icon": "fab fa-docker"
         },
-        "scpcatools_scimilarity_container": {
-          "type": "string",
-          "default": "ghcr.io/alexslemonade/scpcatools-scimilarity:v0.4.6",
-          "hidden": true,
-          "fa_icon": "fab fa-docker"
-        },
         "alevinfry_container": {
           "type": "string",
           "default": "quay.io/biocontainers/alevin-fry:0.7.0--h9f5acd7_1",
@@ -648,18 +663,24 @@
         },
         "cellbrowser_container": {
           "type": "string",
-          "default": "ghcr.io/alexslemonade/scpca-nf/cellbrowser:v0.11.0",
+          "default": "ghcr.io/alexslemonade/scpca-nf/cellbrowser:v0.11.1",
           "fa_icon": "fab fa-docker"
         },
         "scvi_container": {
           "type": "string",
-          "default": "ghcr.io/alexslemonade/scpca-nf/scvi:v0.11.0-gpu",
+          "default": "ghcr.io/alexslemonade/scpca-nf/scvi:v0.11.1-gpu",
+          "hidden": true,
+          "fa_icon": "fab fa-docker"
+        },
+        "scimilarity_container": {
+          "type": "string",
+          "default": "ghcr.io/alexslemonade/scpca-nf/scimilarity:v0.11.1",
           "hidden": true,
           "fa_icon": "fab fa-docker"
         },
         "vireo_container": {
           "type": "string",
-          "default": "ghcr.io/alexslemonade/scpca-nf/vireo-snp:v0.11.0",
+          "default": "ghcr.io/alexslemonade/scpca-nf/vireo-snp:v0.11.1",
           "hidden": true,
           "fa_icon": "fab fa-docker"
         },
