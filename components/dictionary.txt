@@ -93,6 +93,7 @@ SCE
 scpca
 ScPCA
 Seqera
+singleplex
 singleplexed
 SingleR
 Spielman

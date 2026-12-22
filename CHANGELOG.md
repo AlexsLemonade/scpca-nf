@@ -5,11 +5,11 @@ All notable changes to [scpca-nf](https://github.com/AlexsLemonade/scpca-nf) are
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased](https://github.com/AlexsLemonade.com/scpca-nf/compare/v0.11.0...HEAD)
+## [v0.11.1](https://github.com/AlexsLemonade/scpca-nf/compare/v0.11.0...v0.11.1)
 
 ### Added
 
-- New Docker container for `scimilarity`
+
 - New `cellassign_min_markers` parameter (default 5) to exclude cell types with few marker genes when running `CellAssign`
 - New `cellassign_max_epochs` (default 400) and `cellassign_gpu_max_epochs` (default 1000) parameters to set the maximum number of training epochs when running `CellAssign` without and with a GPU, respectively
 
@@ -17,12 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `merge.nf` now skips projects based on their number of samples rather than libraries, using the `max_merge_samples` parameter (default 100), which replaces `max_merge_libraries`
 - When running a tagged release, existing checkpoint results (mapping, genetic demultiplexing, cell typing, and CNV inference) are only reused if they were created by a tagged release; otherwise these steps are repeated
+- New Docker container for `scimilarity` to separate `scpcaTools` container and allow for GPU support (not implemented yet)
+  - The `scpcatools_scimilarity_container` parameter has been replaced by `scimilarity_container`
 
 ### Fixed
 
-### Deprecated
-
-### Removed
+- The random seed is now correctly set for clustering and `inferCNV`; previously the provided seed was ignored
+- 10x Flex multiplexed libraries are now included in CellBrowser builds, with a separate dataset for each library and sample
+- Fixed the path to the Cell Ranger metrics summary file for singleplex 10x Flex libraries
+- Fixed missing `alevin-fry` version in the metrics output, and added the Cell Ranger version to metadata and metrics files
 
 
 ## [v0.11.0](https://github.com/AlexsLemonade/scpca-nf/compare/v0.10.6...v0.11.0)
