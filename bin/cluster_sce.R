@@ -62,7 +62,7 @@ option_list <- list(
 # Parse options
 opt <- parse_args(OptionParser(option_list = option_list))
 
-set.seed(opt$seed)
+set.seed(opt$random_seed)
 
 # check and read in SCE file
 if (!file.exists(opt$processed_sce_file)) {

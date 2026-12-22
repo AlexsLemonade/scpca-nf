@@ -78,7 +78,7 @@ stopifnot(
 )
 
 # set up files and paths -----------------
-set.seed(opts$seed)
+set.seed(opts$random_seed)
 
 # read SCE file and check for column
 sce <- readRDS(opts$input_sce_file)
@@ -105,14 +105,19 @@ annotations_df <- data.frame(
   row.names = sce$barcodes
 )
 
+# extract counts matrix and free up memory from SCE object
+sce_counts <- counts(sce)
+rm(sce)
+gc()
+
 # run infercnv in a tryCatch in case of errors
 # this will automatically create the heatmap file in the output directory
-infercnv_result <- tryCatch(
+infercnv_success <- tryCatch(
   {
     # create the inferCNV object and pipe into run
     # so errors from either step are caught
     infercnv::CreateInfercnvObject(
-      raw_counts_matrix = counts(sce),
+      raw_counts_matrix = sce_counts,
       annotations_file = annotations_df,
       gene_order_file = opts$gene_order_file,
       ref_group_name = "reference",
@@ -126,8 +131,12 @@ infercnv_result <- tryCatch(
         HMM = TRUE, # use the i6 HMM
         HMM_type = "i6",
         save_rds = FALSE, # don't save intermediate RDS files
+        no_prelim_plot = TRUE,
         num_threads = opts$threads
       )
+
+    # success, return TRUE (don't save the object in memory since we don't use it)
+    TRUE
   },
   error = function(e) {
     message("inferCNV failed; creating empty result files")
@@ -139,13 +148,14 @@ infercnv_result <- tryCatch(
       opts$output_heatmap
     )
 
-    # return NULL
-    NULL
+    # return FALSE to indicate failure
+    FALSE
   }
 )
+gc()
 
 # save relevant results to RDS if inferCNV ran successfully -------------------
-if (!is.null(infercnv_result)) {
+if (infercnv_success) {
   # confirm final infercnv object exists
   stopifnot(
     "inferCNV did not write expected output" = file.exists(scratch_infercnv_rds)

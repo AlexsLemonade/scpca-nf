@@ -48,6 +48,7 @@ GEX
 GHA
 Github
 glioblastoma
+glycinergic
 GRCh
 HD
 HDF
@@ -62,6 +63,7 @@ Ichihara
 inferCNV
 InferCNV
 intronic
+io
 JA
 Jaccard
 JSON
@@ -71,7 +73,7 @@ Lun
 md
 miQC
 multiome
-Nextflow
+nextflow
 Nextflow's
 nf
 oligos
@@ -84,17 +86,22 @@ Prasad
 pre
 preprint
 README
+repo
 reproducibility
 reproducibly
 SCE
 scpca
 ScPCA
 Seqera
+singleplex
 singleplexed
 SingleR
 Spielman
 subdiagnosis
+sudo
 tabset
+toolchain
+trophoblast
 TPM
 transcriptome
 transcriptomic

@@ -1,5 +1,5 @@
 
-include { getVersions; makeJson; getMetaVal; parseNA; pullthroughContainer } from '../lib/utils.nf'
+include { getVersions; makeJson; getMetaVal; checkpointIsReusable; parseNA; pullthroughContainer } from '../lib/utils.nf'
 // import utility process with aliases to allow multiple uses in this workflow
 include { convert_anndata as convert_cellassign } from './convert-anndata.nf'
 include { convert_anndata as convert_scimilarity } from './convert-anndata.nf'
@@ -63,6 +63,8 @@ process classify_cellassign {
     tuple val(meta.unique_id), path(cellassign_dir)
   script:
     cellassign_dir = file(meta.cellassign_dir).name
+    // training is faster with a GPU, so a different maximum number of epochs is used
+    max_epochs = task.accelerator ? params.cellassign_gpu_max_epochs : params.cellassign_max_epochs
     meta += getVersions()
     meta_json = makeJson(meta)
     """
@@ -73,7 +75,10 @@ process classify_cellassign {
     run_cellassign.py \
       --anndata_file "${processed_h5ad}" \
       --output_predictions "${cellassign_dir}/cellassign_predictions.tsv" \
+      --output_summary "${cellassign_dir}/cellassign_training.json" \
       --reference "${cellassign_reference_file}" \
+      --min_markers ${meta.cellassign_min_markers} \
+      --max_epochs ${max_epochs} \
       --seed ${params.seed} \
       --threads ${task.cpus} \
       --batch_size ${256 / 2 ** (task.attempt - 1)} # reduce batch size for each retry to avoid memory issues
@@ -94,7 +99,7 @@ process classify_cellassign {
 }
 
 process classify_scimilarity {
-  container "${pullthroughContainer(params.scpcatools_scimilarity_container, params.pullthrough_registry)}"
+  container "${pullthroughContainer(params.scimilarity_container, params.pullthrough_registry)}"
     publishDir (
       path: "${meta.celltype_checkpoints_dir}",
       mode: 'copy'
@@ -154,6 +159,8 @@ process add_celltypes_to_sce {
     annotated_rds = "${meta.unique_id}_processed_annotated.rds"
     def singler_results = singler_dir ? "${singler_dir}/singler_results.rds": ""
     def cellassign_predictions = cellassign_dir ? "${cellassign_dir}/cellassign_predictions.tsv" : ""
+    // use the metadata stored with the predictions, as existing results may have been used
+    def cellassign_meta_file = cellassign_dir ? "${cellassign_dir}/scpca-meta.json" : ""
     def scimilarity_results = scimilarity_dir ? "${scimilarity_dir}/scimilarity_predictions.tsv" : ""
 
     """
@@ -164,6 +171,7 @@ process add_celltypes_to_sce {
       --singler_model_file "${meta.singler_model_file}" \
       --cellassign_predictions  "${cellassign_predictions}" \
       --cellassign_ref_file "${meta.cellassign_reference_file}" \
+      --cellassign_meta_file "${cellassign_meta_file}" \
       --celltype_ref_metafile "${celltype_ref_metadata}" \
       --panglao_ontology_ref "${panglao_ref_file}" \
       --scimilarity_results "${scimilarity_results}" \
@@ -244,6 +252,7 @@ workflow annotate_celltypes {
         // reference files
         meta.singler_model_file = singler_model_file
         meta.cellassign_reference_file = cellassign_reference_file
+        meta.cellassign_min_markers = params.cellassign_min_markers
         meta.scimilarity_model_dir = params.scimilarity_model_dir
         meta.scimilarity_ontology_map_file = params.scimilarity_ontology_map_file
         // output files
@@ -273,6 +282,7 @@ workflow annotate_celltypes {
           !params.repeat_celltyping
           && file(meta.singler_results_file).exists()
           && meta.singler_model_file == stored_singler_model_file
+          && checkpointIsReusable(file("${meta.singler_dir}/scpca-meta.json"))
         )
         missing_ref: singler_model == []
         do_singler: true
@@ -315,6 +325,7 @@ workflow annotate_celltypes {
           !params.repeat_celltyping
           && file(meta.cellassign_predictions_file).exists()
           && meta.cellassign_reference_file == stored_cellassign_reference_file
+          && checkpointIsReusable(file("${meta.cellassign_dir}/scpca-meta.json"))
         )
         missing_ref: cellassign_ref == []
         do_cellassign: true
@@ -381,6 +392,7 @@ workflow annotate_celltypes {
           !params.repeat_celltyping
           && file(it[0].scimilarity_predictions_file).exists()
           && it[0].scimilarity_model_dir == stored_scimilarity_model_dir
+          && checkpointIsReusable(file("${it[0].scimilarity_dir}/scpca-meta.json"))
         )
         do_scimilarity: true
       }

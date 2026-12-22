@@ -96,12 +96,12 @@ Using the above command will run the workflow from the `main` branch of the work
 To update to the latest released version you can run `nextflow pull AlexsLemonade/scpca-nf` before the `nextflow run` command.
 
 To be sure that you are using a consistent version, you can specify use of a release tagged version of the workflow, set below with the `-r` flag.
-The command below will pull the `scpca-nf` workflow directly from Github using the `v0.11.0` version.
+The command below will pull the `scpca-nf` workflow directly from Github using the `v0.11.1` version.
 Released versions can be found on the [`scpca-nf` repository releases page](https://github.com/AlexsLemonade/scpca-nf/releases).
 
 ```sh
 nextflow run AlexsLemonade/scpca-nf \
-  -r v0.11.0 \
+  -r v0.11.1 \
   -config {path to config file}  \
   -profile {name of profile}
 ```
@@ -327,7 +327,7 @@ If you will be analyzing spatial expression data, you will also need the Cell Ra
 
 If your compute nodes do not have internet access, you will likely have to pre-pull the required container images as well.
 When doing this, it is important to be sure that you also specify the revision (version tag) of the `scpca-nf` workflow that you are using.
-For example, if you would run `nextflow run AlexsLemonade/scpca-nf -r v0.11.0`, then you will want to set `-r v0.11.0` for `get_refs.py` as well to be sure you have the correct containers.
+For example, if you would run `nextflow run AlexsLemonade/scpca-nf -r v0.11.1`, then you will want to set `-r v0.11.1` for `get_refs.py` as well to be sure you have the correct containers.
 By default, `get_refs.py` will download files and images associated with the latest release.
 
 If your system uses Docker, you can add the `--docker` flag:
@@ -402,6 +402,9 @@ The Data Lab compiled each reference by combining marker gene lists from organ-s
 The specific organs used to compile each reference are listed in [`celltype-reference-metadata.tsv`](references/celltype-reference-metadata.tsv).
 For example, the reference `blood-compartment` includes cell types categorized in `PanglaoDB` with the organ names `Blood`, `Bone`, and `Immune system`.
 
+By default, cell types with fewer than 5 marker genes present in a library are not used when running `CellAssign`.
+This minimum can be changed with the `cellassign_min_markers` parameter; use `--cellassign_min_markers 0` to include all cell types in the reference.
+
 ### Preparing the project cell type metadata file
 
 All libraries within a given project will use the same reference dataset for each of `SingleR` and `CellAssign`, respectively.
@@ -440,6 +443,7 @@ checkpoints
 
 
 This saves substantial processing time if the cell type annotation reference versions are unchanged.
+When running a tagged release of `scpca-nf` (e.g., `-r v0.11.1`), existing results are only reused if they were also created by a tagged release; results created by any other version of the workflow (such as a development branch) will be regenerated.
 However, you may wish to repeat the cell typing process if there have been other changes to the data or analysis.
 
 To force repeating the cell type annotation process, use the `--repeat_celltyping` flag along with the `--perform_celltyping` flag at the command line:
@@ -524,6 +528,7 @@ checkpoints
 ```
 
 This saves substantial processing time if the normal reference cells are unchanged.
+When running a tagged release of `scpca-nf` (e.g., `-r v0.11.1`), existing results are only reused if they were also created by a tagged release; results created by any other version of the workflow (such as a development branch) will be regenerated.
 However, you may wish to repeat the CNV inference if there have been other changes to the data or analysis.
 
 To force repeating CNV inference, use the `--repeat_cnv_inference` flag along with the `--perform_cnv_inference` flag at the command line:
@@ -779,6 +784,7 @@ _Note: The workflow is currently set up to run Space Ranger version `4.0.1` and 
 By default, `scpca-nf` is set up to skip the `salmon` mapping steps for any libraries in which the output files from the mapping step exist in the `checkpoints` folder of the output directory (i.e. the `.rad` files from `salmon alevin` and `quant.sf` files from `salmon quant`).
 If the `salmon` version and transcriptome index are unchanged, this will save substantial processing time and cost, and avoids some of the sensitivity of the caching system used by `nextflow -resume`, which can sometimes result in rerunning steps unnecessarily.
 However, if there have been updates to the `scpca-nf` workflow that include changes to the salmon version or transcriptome index (or if you change those on your own), you may want to repeat the mapping process.
+When running a tagged release of `scpca-nf` (e.g., `-r v0.11.1`), existing results are only reused if they were also created by a tagged release; results created by any other version of the workflow (such as a development branch) will be regenerated.
 
 To force repeating the mapping process, use the `--repeat_mapping` flag at the command line:
 

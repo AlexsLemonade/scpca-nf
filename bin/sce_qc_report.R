@@ -235,6 +235,7 @@ metadata_list <- list(
   date_processed = lubridate::format_ISO8601(lubridate::now(tzone = "UTC"), usetz = TRUE),
   salmon_version = sce_meta$salmon_version,
   alevin_fry_version = sce_meta$alevinfry_version,
+  cellranger_version = sce_meta$cellranger_version,
   workflow = opt$workflow_url,
   workflow_version = opt$workflow_version,
   workflow_commit = opt$workflow_commit
@@ -242,6 +243,19 @@ metadata_list <- list(
   purrr::map(\(x) {
     if (is.null(x)) NA else x
   }) # convert any NULLS to NA
+
+# mapping fields that are specific to one mapping tool are written as "NA" strings
+# when missing (e.g., salmon_version for cellranger multi libraries), rather than as JSON nulls
+tool_specific_fields <- c(
+  "mapped_reads",
+  "salmon_version",
+  "alevin_fry_version",
+  "cellranger_version"
+)
+metadata_list[tool_specific_fields] <- metadata_list[tool_specific_fields] |>
+  purrr::map(\(x) {
+    if (length(x) == 0 || is.na(x)) "NA" else x
+  })
 
 # add adt methods if citeseq
 if (has_citeseq) {
