@@ -166,6 +166,8 @@ add_cellassign_results <- function(
     ) |>
     dplyr::group_by(barcode) |>
     dplyr::slice_max(prediction, n = 1) |>
+    # slice_max keeps all ties, so randomly select one cell type if there are any
+    dplyr::slice_sample(n = 1) |>
     dplyr::ungroup() |>
     # add ontology ID column
     dplyr::left_join(panglao_ref_df, by = c("celltype" = "panglao_cell_type"))
@@ -578,10 +580,18 @@ option_list <- list(
     help = "Path to write out unique hash for all concatenated barcodes in reference cell set; used for checkpointing.
       If not calculated, this file will be empty",
     default = "reference_cell_hash.txt"
+  ),
+  make_option(
+    opt_str = c("-r", "--random_seed"),
+    type = "integer",
+    help = "A random seed for reproducibility."
   )
 )
 
 opt <- parse_args(OptionParser(option_list = option_list))
+
+# set seed
+set.seed(opt$random_seed)
 
 # check that input file exists, output file ends in rds, and count files are provided
 stopifnot(
