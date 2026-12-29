@@ -11,6 +11,7 @@ process run_infercnv {
   )
   label 'mem_128'
   label 'cpus_8'
+  label 'long_running'
   tag "${meta.unique_id}"
   input:
     tuple val(meta), path(processed_rds), path(infercnv_gene_order)
